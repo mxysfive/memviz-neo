@@ -1,7 +1,7 @@
 /**
- * Parse worker (serial, singleton). Runs WASM parse_intern_binary — the
+ * Parse worker (serial, singleton). Runs WASM parse_intern — the
  * expensive pickle decode + frame intern + alloc pairing stage. Emits
- * a compact IR that a layout worker post-processes.
+ * an IR JSON string that a layout worker post-processes.
  *
  * Main → Worker: { type: "init", wasmModule }
  * Main → Worker: { type: "parse", rank, file | buffer }
@@ -16,8 +16,7 @@
  * Worker → Main: { type: "error", rank, error }
  */
 
-import { initSync, parse_intern_binary } from "../../../wasm/pkg/memviz_wasm.js";
-import { estimateIRBytes, irTransferables } from "./rankIr";
+import { initSync, parse_intern } from "../../../wasm/pkg/memviz_wasm.js";
 
 let wasmModule: WebAssembly.Module | null = null;
 let ready = false;
@@ -73,12 +72,9 @@ self.onmessage = async (e: MessageEvent) => {
       if (!buffer && file) buffer = await readFileWithProgress(file, rank);
       if (!buffer) throw new Error("No snapshot buffer");
       const t0 = performance.now();
-      const ir = parse_intern_binary(new Uint8Array(buffer), rank);
+      const ir = parse_intern(new Uint8Array(buffer), rank, 0);
       const wasmMs = performance.now() - t0;
-      (self as any).postMessage(
-        { type: "ir", rank, ir, wasmMs, irBytes: estimateIRBytes(ir) },
-        irTransferables(ir),
-      );
+      (self as any).postMessage({ type: "ir", rank, ir, wasmMs, irBytes: ir.length });
       initSync({ module: wasmModule });
     } catch (err: any) {
       (self as any).postMessage({ type: "error", rank, error: String(err) });

@@ -40,8 +40,9 @@ const workerCountPref = persistentNumber(
 // Number of allocation events laid out and rendered per rank. The
 // parser keeps all allocation records; changing this value replays the
 // current rank from the cached IR without reading the pickle again.
-// 0 = display all allocations.
+// 0 = all, -1 = aggregate until a region is selected.
 export const LAYOUT_LIMIT_OPTIONS: { value: number; label: string }[] = [
+  { value: -1, label: "Region" },
   { value: 3000, label: "3k" },
   { value: 10000, label: "10k" },
   { value: 20000, label: "20k" },
@@ -51,7 +52,7 @@ export const LAYOUT_LIMIT_OPTIONS: { value: number; label: string }[] = [
 const layoutLimitPref = persistentNumber(
   "memviz.layoutLimit",
   20000,
-  (n) => n >= 0,
+  (n) => n >= -1,
 );
 
 export function getLayoutLimit(): number {
@@ -83,8 +84,8 @@ interface FileState {
   reset: () => void;
 }
 
-function extractRank(filename: string): number {
-  const m = filename.match(/rank(\d+)/);
+export function extractRank(filename: string): number {
+  const m = filename.match(/rank[_-]?(\d+)/i);
   return m ? parseInt(m[1], 10) : 0;
 }
 
@@ -144,7 +145,7 @@ export const useFileStore = create<FileState>((set) => ({
   },
 
   setLayoutLimit: (n: number) => {
-    const v = Math.max(0, Math.floor(n));
+    const v = Math.max(-1, Math.floor(n));
     layoutLimitPref.save(v);
     set({ layoutLimit: v });
   },
@@ -204,6 +205,10 @@ async function loadAllParallel(
     }))
     .sort((a, b) => a.rank - b.rank);
 
+  if (new Set(items.map(i => i.rank)).size !== items.length) {
+    set({ status: "error", error: "Duplicate rank. Open one run, then use Compare for the second." });
+    return;
+  }
   clearSummaries();
   set({
     status: "loading",
@@ -236,7 +241,7 @@ async function loadAllParallel(
   const desiredWorkers = useFileStore.getState().workerCount;
   const pool = createWorkerPool(
     (rank: number, summary: WorkerRankSummary) => {
-      // Summary-only push during load: ~64 bytes per rank. Cheap
+      // Summary-only push during load. Cheap
       // structured clone, cheap selector comparisons on main.
       cacheSetSummary(rank, summary);
       if (!firstDone) {

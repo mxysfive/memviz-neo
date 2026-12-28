@@ -3,8 +3,8 @@
  *
  * Stage 1 — parse: K WASM workers, pickle → IR JSON.
  * Stage 2 — layout: K pure-JS workers, IR → full RankData. Layout
- *   workers hold the full RankData locally; during the load they emit
- *   only a ~64-byte summary to the main thread. This is the key move
+ *   workers retain the indexed JSON locally. During load they emit
+ *   only a summary to the main thread. This is the key move
  *   that keeps main-thread long tasks near-zero during a 128-rank
  *   load: no structured-clone-a-full-RankData-per-flush.
  *
@@ -24,22 +24,8 @@ export interface WorkerTask {
   size?: number;
 }
 
-export interface RankSummary {
-  rank: number;
-  total_reserved: number;
-  total_allocated: number;
-  total_active: number;
-  segment_count: number;
-  block_count: number;
-  active_bytes: number;
-  inactive_bytes: number;
-  baseline?: number;
-  peak_bytes?: number;
-  alloc_conf?: string;
-  expandable_segments?: boolean;
-  max_split_size?: number;
-  gc_threshold?: number;
-}
+import type { RankSummary } from "../types/snapshot";
+export type { RankSummary };
 
 export type LoadPhase =
   | "compile_wasm"
@@ -62,7 +48,7 @@ export interface ProgressSnapshot {
 
 export interface WorkerPool {
   processAll: (tasks: WorkerTask[]) => Promise<void>;
-  requestFull: (rank: number, opts?: { layoutLimit?: number }) => Promise<RankData>;
+  requestFull: (rank: number, opts?: { layoutLimit?: number; region?: [number, number] }) => Promise<RankData>;
   terminate: () => void;
 }
 
@@ -75,7 +61,7 @@ export function createWorkerPool(
   onSummary: (rank: number, summary: RankSummary) => void,
   onError: (rank: number, error: string) => void,
   onProgress: (snap: ProgressSnapshot) => void,
-  opts?: { poolSize?: number },
+  opts?: { poolSize?: number; summaryOnly?: boolean },
 ): WorkerPool {
   const requested = opts?.poolSize ?? Math.min(navigator.hardwareConcurrency || 4, 8);
   const K = Math.max(1, Math.min(requested, 32));
@@ -176,7 +162,7 @@ export function createWorkerPool(
     let pendingSnap: ProgressSnapshot | null = null;
     const flushProgress = () => {
       rafPending = false;
-      if (pendingSnap) {
+      if (pendingSnap && !terminated) {
         const s = pendingSnap;
         pendingSnap = null;
         timed("onProgress", () => onProgress(s));
@@ -274,7 +260,7 @@ export function createWorkerPool(
           layoutBusyRank[wIdx] = rank;
           rankOwner.set(rank, worker);
           scheduleProgress(snap(completed, "parsing"));
-          worker.postMessage({ type: "layout", rank, ir });
+          worker.postMessage({ type: "layout", rank, ir, summaryOnly: opts?.summaryOnly });
         }
       }
 
@@ -357,6 +343,11 @@ export function createWorkerPool(
             const p = pendingFullRequests.get(requestId);
             if (p) { pendingFullRequests.delete(requestId); p.reject(new Error(`rank ${rank} not held by worker`)); }
           } else if (type === "error") {
+            if (requestId != null) {
+              pendingFullRequests.get(requestId)?.reject(new Error(error));
+              pendingFullRequests.delete(requestId);
+              return;
+            }
             onError(rank, error);
             completed++;
             layoutBusyRank[wIdx] = -1;
@@ -378,6 +369,7 @@ export function createWorkerPool(
       dispatchParseIfPossible();
     });
     clearInterval(heartbeat);
+    flushProgress();
 
     const wallMs = Math.round(performance.now() - wallStart);
     const rows = [...timings.values()].sort((a, b) => a.rank - b.rank);
@@ -393,13 +385,13 @@ export function createWorkerPool(
     }
   }
 
-  function requestFull(rank: number, opts?: { layoutLimit?: number }): Promise<RankData> {
+  function requestFull(rank: number, opts?: { layoutLimit?: number; region?: [number, number] }): Promise<RankData> {
     const worker = rankOwner.get(rank);
     if (!worker) return Promise.reject(new Error(`no worker owns rank ${rank}`));
     const requestId = nextRequestId++;
     return new Promise<RankData>((resolve, reject) => {
       pendingFullRequests.set(requestId, { resolve, reject });
-      worker.postMessage({ type: "requestFull", rank, requestId, layoutLimit: opts?.layoutLimit });
+      worker.postMessage({ type: "requestFull", rank, requestId, ...opts });
     });
   }
 

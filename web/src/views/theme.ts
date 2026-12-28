@@ -6,10 +6,10 @@
 export const COLOR_BG = "#0a0a0b";
 export const COLOR_DIVIDER = "#17171a";
 export const COLOR_GRID = "#17171a";
-export const COLOR_AXIS = "#52525b";
-export const COLOR_AXIS_DIM = "#3f3f46";
+export const COLOR_AXIS = "#a1a1aa";
+export const COLOR_AXIS_DIM = "#858590";
 export const COLOR_LABEL = "#a1a1aa";
-export const COLOR_LABEL_DIM = "#52525b";
+export const COLOR_LABEL_DIM = "#858590";
 export const COLOR_ACCENT = "#d9f99d";
 export const COLOR_PEAK = "#f87171";
 /** Private-pool accent used by the SegmentTimeline left gutter. */

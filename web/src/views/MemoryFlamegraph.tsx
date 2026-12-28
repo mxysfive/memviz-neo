@@ -1,3 +1,4 @@
+import { blockLabel } from "./canvasLabel";
 import { useEffect, useRef, useState, useCallback } from "react";
 import type { FlameData, FlameNode } from "../compute";
 import type { FrameRecord } from "../types/snapshot";
@@ -146,17 +147,9 @@ export default function MemoryFlamegraph({ flame, framePool, width, height, onRo
 
         if (w > 30) {
           const label = labelFor(n.frameIdx);
-          const maxChars = Math.floor((w - 8) / 6);
-          const text = label.length > maxChars ? label.slice(0, Math.max(1, maxChars - 1)) + "\u2026" : label;
-          // Stroke + fill gives crisp text against *any* cell color —
-          // no more dark-on-dark unreadable labels.
           ctx.font = FONT_MONO;
-          ctx.textBaseline = "middle";
-          ctx.lineWidth = 3;
-          ctx.strokeStyle = "rgba(10,10,11,0.75)";
-          ctx.strokeText(text, x + 6, y + (rowH - 1) / 2 + 0.5);
           ctx.fillStyle = "rgba(250,250,250,0.96)";
-          ctx.fillText(text, x + 6, y + (rowH - 1) / 2 + 0.5);
+          blockLabel(ctx, label, x, y, w, rowH - 1, true);
         }
 
         if (hover && hover === n) {

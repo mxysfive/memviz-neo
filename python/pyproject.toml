@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "memviz-neo"
+version = "0.1.0"
+description = "Named PyTorch CUDA and Ascend NPU memory snapshots and local analysis bridge"
+requires-python = ">=3.9"
+
+[tool.setuptools]
+packages = ["memviz_neo"]

@@ -21,7 +21,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   };
 
   const { peak, reserved, baseline } = summaryMetrics(liveSummary);
-  const util = reserved > 0 ? ((peak / reserved) * 100).toFixed(0) : "—";
+  const util = reserved > 0 ? (((liveSummary?.total_allocated ?? 0) / reserved) * 100).toFixed(0) : "—";
   const eventOrdinalOnly = timeline?.time_axis === "event_ordinal";
 
   return (
@@ -85,6 +85,10 @@ export default function Layout({ children }: { children: ReactNode }) {
                 <span className="hx-v">{formatBytes(reserved)}</span>
                 <span className="hx-sub">{util}%</span>
               </span>
+              <span className="hx">
+                <span className="hx-k">allocated</span>
+                <span className="hx-v">{formatBytes(liveSummary.total_allocated)}</span>
+              </span>
               {baseline > 0 && (
                 <span className="hx" title="pre-window baseline — allocations alive before the ring buffer window began">
                   <span className="hx-k">baseline</span>
@@ -93,7 +97,7 @@ export default function Layout({ children }: { children: ReactNode }) {
               )}
             </>
           )}
-          {summary && summary.alloc_conf !== undefined && (
+          {summary && (summary.alloc_conf || summary.expandable_segments || (summary.max_split_size ?? 0) > 0 || summary.gc_threshold) ? (
             <>
               <span className="hx-sep">·</span>
               <span className={"hx" + (summary.expandable_segments ? " hx-on" : "")}>
@@ -127,7 +131,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                 </span>
               )}
             </>
-          )}
+          ) : null}
           <span className="hx-sep">·</span>
           <span className="hx" title="Build version">
             <span className="hx-k">ver</span>

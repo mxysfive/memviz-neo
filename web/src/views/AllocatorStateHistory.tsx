@@ -1,3 +1,4 @@
+import { blockLabel } from "./canvasLabel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SegmentInfo } from "../types/snapshot";
 import type { TimelineData } from "../types/timeline";
@@ -626,7 +627,7 @@ export default function AllocatorStateHistory({
       if (sw > 72 && rowRectH > 12) {
         ctx.font = FONT_MONO_SM;
         ctx.fillStyle = "rgba(250,250,250,0.72)";
-        ctx.fillText(`seg 0x${seg.addr.toString(16).slice(-6)} · ${formatBytes(seg.size)}`, sx + 4, sy + Math.min(rowRectH - 3, 12));
+        blockLabel(ctx, `seg 0x${seg.addr.toString(16).slice(-6)} · ${formatBytes(seg.size)}`, sx, sy, sw, rowRectH);
       }
     }
 
@@ -661,7 +662,7 @@ export default function AllocatorStateHistory({
         ctx.font = FONT_MONO_SM;
         ctx.fillStyle = "rgba(10,10,11,0.88)";
         const label = formatTopFrame(b.top_frame_idx, framePool) || `0x${b.addr.toString(16)}`;
-        ctx.fillText(label.slice(0, Math.floor(bw / 6.5)), bx + 4, by + Math.min(rowRectH - 3, 12));
+        blockLabel(ctx, label, bx, by + 1, bw, rowRectH - 2);
       }
     }
     ctx.restore();

@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "build:wasm": "cd ../wasm && wasm-pack build --target web --release",
+    "build:wasm": "sh scripts/build-wasm.sh",
     "predev": "test -f ../wasm/pkg/memviz_wasm.js || pnpm build:wasm",
     "prebuild": "pnpm build:wasm",
     "dev": "vite",

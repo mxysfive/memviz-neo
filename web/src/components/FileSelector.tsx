@@ -69,21 +69,14 @@ export default function FileSelector() {
   return (
     <div className="fs-root">
       <div className="fs-stage">
-        <div className="fs-eyebrow">PyTorch · GPU Memory · Frontend-Only</div>
+        <div className="fs-eyebrow">PyTorch · CUDA &amp; NPU · Memory snapshots</div>
         <h1 className="fs-title display" aria-label="memviz/neo">
-          <span className="fs-title-track">
-            {Array.from({ length: 3 }).map((_, i) => (
-              <span className="fs-title-text" key={i} aria-hidden={i > 0 ? true : undefined}>
-                memviz<span className="fs-title-neo">/neo</span>
-              </span>
-            ))}
-          </span>
+          memviz<span className="fs-title-neo">/neo</span>
         </h1>
         <p className="fs-lede">
-          Drop in a directory — we recurse into it and pick up every
-          <span className="mono hl"> **/*rank&lt;N&gt;*.pickle</span> snapshot.
-          Everything is parsed, computed and rendered locally in your browser —
-          <span className="muted"> zero backend, zero upload.</span>
+          Open one run of <span className="mono hl">rank*.pickle</span> files.
+          Explore training stages, compare runs and trace allocations.
+          <span className="muted"> Snapshots stay in this browser.</span>
         </p>
 
         <div className="fs-config">
@@ -120,7 +113,7 @@ export default function FileSelector() {
             ))}
           </div>
           <span className="fs-config-hint mono faint">
-            allocation events displayed per rank
+            {layoutLimit < 0 ? "select a region to load stacks" : "allocation events displayed per rank"}
           </span>
         </div>
 
@@ -349,42 +342,14 @@ function FsStyle() {
         text-shadow: 0 1px 1px rgba(0,0,0,0.7), 0 0 8px rgba(0,0,0,0.55);
         margin-bottom: var(--s4);
       }
-      /* Oversized display type that marquees left so "memviz/neo neo"
-         trails across the viewport — graphic-design poster vibe, and
-         both words get their moment on screen. */
       .fs-title {
-        font-size: clamp(140px, 24vw, 380px);
-        font-weight: 700;
-        line-height: 0.82;
+        font-size: clamp(48px, 10vw, 124px);
+        font-weight: 650;
+        line-height: 1;
         letter-spacing: -0.06em;
-        color: var(--fg);
         margin: 0 0 var(--s5);
-        overflow: hidden;
       }
-      .fs-title-track {
-        display: inline-flex;
-        animation: fs-marquee 28s linear infinite;
-        will-change: transform;
-        transform: translateZ(0);
-      }
-      /* Every copy owns an equal-sized trailing space (no flex gap), so
-         shifting by exactly 1/N of the track width lines the next copy
-         up pixel-perfect with the previous one and the loop has no jump. */
-      .fs-title-text {
-        white-space: nowrap;
-        padding-right: 0.35em;
-      }
-      .fs-title-neo {
-        color: var(--accent);
-        font-weight: 400;
-      }
-      @keyframes fs-marquee {
-        from { transform: translate3d(0, 0, 0); }
-        to   { transform: translate3d(calc(-100% / 3), 0, 0); }
-      }
-      @media (prefers-reduced-motion: reduce) {
-        .fs-title-track { animation: none; }
-      }
+      .fs-title-neo { color: var(--accent); font-weight: 400; }
       .fs-lede {
         font-family: var(--font-sans);
         font-size: clamp(18px, 1.4vw, 22px);

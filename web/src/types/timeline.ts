@@ -2,6 +2,7 @@ export type TimelineTimeAxis = "time_us" | "event_ordinal";
 
 export interface TimelineData {
   usage_series: [number, number][]; // [x, total_bytes]
+  region?: [number, number];
   annotations: TimelineAnnotation[];
   time_min: number;
   time_max: number;
@@ -21,9 +22,9 @@ export interface TimelineData {
 }
 
 export interface TimelineAnnotation {
-  stage: "START" | "END";
+  start: number;
+  end: number;
   name: string;
-  time_us: number;
 }
 
 export interface Strip {

@@ -20,9 +20,9 @@
  * Worker → Main: { type: "error", rank, error }
  */
 
-import { parseRank } from "./parseRank";
+import { indexRank, parseRank } from "./parseRank";
 
-const irStore = new Map<number, string>();
+const irStore = new Map<number, ReturnType<typeof indexRank>>();
 
 function extractTopLevelObject(json: string, key: string): string {
   const keyToken = `"${key}":`;
@@ -68,7 +68,7 @@ self.onmessage = (e: MessageEvent) => {
       const t0 = performance.now();
       const summary = JSON.parse(extractTopLevelObject(ir, "summary"));
       const layoutMs = performance.now() - t0;
-      irStore.set(rank, ir);
+      if (!e.data.summaryOnly) irStore.set(rank, indexRank(ir));
       (self as any).postMessage({
         type: "summary",
         rank,
@@ -83,17 +83,17 @@ self.onmessage = (e: MessageEvent) => {
   }
 
   if (type === "requestFull") {
-    const { rank, requestId, layoutLimit } = e.data;
+    const { rank, requestId, layoutLimit, region } = e.data;
     const ir = irStore.get(rank);
     if (!ir) {
       (self as any).postMessage({ type: "fullMiss", rank, requestId });
       return;
     }
     try {
-      const { data } = parseRank(ir, rank, { layoutLimit });
+      const { data } = parseRank(ir, rank, { layoutLimit, region });
       (self as any).postMessage({ type: "full", rank, requestId, data });
     } catch (err: any) {
-      (self as any).postMessage({ type: "error", rank, error: String(err) });
+      (self as any).postMessage({ type: "error", rank, requestId, error: String(err) });
     }
     return;
   }

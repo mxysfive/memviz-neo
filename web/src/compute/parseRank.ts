@@ -23,6 +23,7 @@ export interface ParseResult {
 }
 
 interface TopAllocIR {
+  shade?: number;
   idx: number;
   addr: number;
   size: number;
@@ -48,6 +49,7 @@ interface PackedTimeline {
 
 interface ParseRankOptions {
   layoutLimit?: number;
+  region?: [number, number];
 }
 
 interface HiddenStripIR {
@@ -299,7 +301,7 @@ function packStrips(
     const hueKey = a.top_frame_idx >= 0 ? a.top_frame_idx : 0x100000 + a.stack_idx;
     const inst = instanceCount.get(hueKey) || 0;
     instanceCount.set(hueKey, inst + 1);
-    const [r, g, bl] = blockColor(hueKey, inst);
+    const [r, g, bl] = blockColor(hueKey, a.shade ?? inst);
     allocColors[i * 3] = r;
     allocColors[i * 3 + 1] = g;
     allocColors[i * 3 + 2] = bl;
@@ -368,7 +370,7 @@ function packStrips(
       stripCount: 1,
       isHidden: true,
       hiddenCount: h.count,
-      hiddenReason: "More allocation details exist than the current display budget can expand.",
+      hiddenReason: "Select a region to load stacks, or increase Detail.",
     };
     writeIdx++;
   }
@@ -465,12 +467,15 @@ function buildFlameGraph(
   stackPool: Uint32Array[],
   framePool: FrameRecord[],
   timeMax: number,
+  region?: [number, number],
 ): FlameData {
   interface Trie { frameIdx: number; weight: number; kids: Map<number, Trie>; }
   const root: Trie = { frameIdx: -1, weight: 0, kids: new Map() };
 
   for (const a of topAllocsIR) {
-    const lifetime = a.free_us === -1 ? (timeMax - a.alloc_us) : (a.free_us - a.alloc_us);
+    const end = a.free_us === -1 ? timeMax : a.free_us;
+    const lifetime = region ? Math.min(end, region[1]) - Math.max(a.alloc_us, region[0])
+      : end - a.alloc_us;
     if (lifetime <= 0) continue;
     const weight = a.size * lifetime;
     const stack = stackPool[a.stack_idx];
@@ -535,15 +540,36 @@ function extractTopAllocations(
   return out;
 }
 
-export function parseRank(irJson: string, _rank: number, opts: ParseRankOptions = {}): ParseResult {
-  const raw = JSON.parse(irJson);
+// The Rust writer emits stack_pool as a compact array of integer arrays.
+// Keep their JSON slices in the worker. Only decode stacks referenced by
+// the visible detail cohort, even when the initial budget is very small.
+export function indexRank(json: string) {
+  const token = '"stack_pool":[';
+  const start = json.indexOf(token);
+  if (start === -1) return { json, stacks: [] as string[] };
+  const first = start + token.length;
+  // Only integers, commas and square brackets are valid inside this pool.
+  let end = first;
+  while (json[end] === "[") {
+    const close = json.indexOf("]", end + 1);
+    if (close === -1) throw new Error("Incomplete stack pool");
+    end = close + 1;
+    if (json[end] === ",") end++;
+  }
+  if (json[end] !== "]") throw new Error("Unexpected stack pool format");
+  const stacks = json.slice(first, end).match(/\[[0-9,]*\]/g) ?? [];
+  return { json: json.slice(0, first) + json.slice(end), stacks };
+}
+
+export function parseRank(input: string | ReturnType<typeof indexRank>, _rank: number, opts: ParseRankOptions = {}): ParseResult {
+  const indexed = typeof input === "string" ? indexRank(input) : input;
+  const raw = JSON.parse(indexed.json);
   const summary: RankSummary = raw.summary;
 
   // ---- Pools + raw inputs ----
   const rawFramePool: [string, string, number][] = raw.frame_pool || [];
   const framePool: FrameRecord[] = rawFramePool.map(([name, filename, line]) => ({ name, filename, line }));
-  const rawStackPool: number[][] = raw.stack_pool || [];
-  const stackPool: Uint32Array[] = rawStackPool.map((arr) => Uint32Array.from(arr));
+  const stackPool: Uint32Array[] = [];
 
   const traceEvents: TraceEvent[] = (raw.trace_events || []).map((e: any) => ({
     action: String(e.action || ""),
@@ -568,13 +594,31 @@ export function parseRank(irJson: string, _rank: number, opts: ParseRankOptions 
   const eventTimes = Float64Array.from([...eventSet].sort((a, b) => a - b));
 
   const allAllocsIR: TopAllocIR[] = raw.top_allocations || [];
-  const layoutLimit = Math.max(0, Math.floor(opts.layoutLimit ?? 20000));
-  const topAllocsIR = layoutLimit > 0
-    ? allAllocsIR.slice(0, layoutLimit)
-    : allAllocsIR;
-  const hiddenAllocsIR = layoutLimit > 0
-    ? allAllocsIR.slice(layoutLimit)
-    : [];
+  const outlineOnly = opts.layoutLimit === -1 && !opts.region;
+  const layoutLimit = opts.layoutLimit === -1 ? 20000 : opts.layoutLimit ?? 20000;
+  const region = opts.region;
+  const topAllocsIR: TopAllocIR[] = [];
+  const hiddenAllocsIR: TopAllocIR[] = [];
+  const shades = new Map<number, number>();
+  for (const a of allAllocsIR) {
+    const hue = a.top_frame_idx >= 0 ? a.top_frame_idx : 0x100000 + a.stack_idx;
+    const shade = shades.get(hue) ?? 0;
+    shades.set(hue, shade + 1);
+    // Filter BEFORE top-N so large allocations in unrelated steps do
+    // not consume this region's budget. Preserve the original identity.
+    const intersects = !region || (a.alloc_us <= region[1] &&
+      (a.free_us < 0 || a.free_us > region[0]));
+    if (outlineOnly || !intersects || (layoutLimit > 0 && topAllocsIR.length >= layoutLimit)) {
+      hiddenAllocsIR.push(a);
+      continue;
+    }
+    a.shade = shade;
+    topAllocsIR.push(a);
+    if (a.stack_idx >= 0 && !stackPool[a.stack_idx]) {
+      const row = indexed.stacks[a.stack_idx];
+      if (row) stackPool[a.stack_idx] = Uint32Array.from(JSON.parse(row));
+    }
+  }
 
   // ---- Segments ----
   const segments: SegmentInfo[] = (raw.segments || []).map((s: any) => ({
@@ -626,7 +670,7 @@ export function parseRank(irJson: string, _rank: number, opts: ParseRankOptions 
   const hiddenStrips = buildHiddenStrips(topAllocsIR, hiddenAllocsIR, timeMin, timeMax);
   const packed = packStrips(topAllocsIR, stripsFlat, hiddenStrips, baseline, timeMin, timeMax, eventTimes);
   const segmentRows = buildSegmentRows(segments, topAllocsIR, packed.timelineAllocs, packed.allocColors);
-  const flame = buildFlameGraph(topAllocsIR, stackPool, framePool, timeMax);
+  const flame = buildFlameGraph(topAllocsIR, stackPool, framePool, timeMax, region);
   const topAllocations = extractTopAllocations(topAllocsIR, timeMax);
 
   const data: RankData = {
@@ -635,7 +679,8 @@ export function parseRank(irJson: string, _rank: number, opts: ParseRankOptions 
     topAllocations: topAllocations.slice(0, 100),
     timeline: {
       usage_series: [],
-      annotations: [],
+      annotations: summary.ranges ?? [],
+      region,
       time_min: timeMin,
       time_max: timeMax,
       time_axis: timeAxis,

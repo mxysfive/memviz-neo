@@ -1,3 +1,4 @@
+import { blockLabel } from "./canvasLabel";
 import { useRef, useEffect, useCallback, useMemo, useState } from "react";
 import type {
   TimelineData,
@@ -47,7 +48,7 @@ import {
   FONT_DISPLAY_SM,
 } from "./theme";
 
-const MARGIN = { top: 24, right: 24, bottom: 44, left: 88 };
+const MARGIN = { top: 68, right: 24, bottom: 44, left: 88 };
 const DOUBLE_CLICK_RESET_MS = 220;
 const DOUBLE_CLICK_RESET_PX = 4;
 
@@ -242,9 +243,20 @@ export default function PhaseTimeline({
   const stripCount = useDataStore((s) => s.timelineStripCount);
   const framePool = useDataStore((s) => s.framePool);
   const stackPool = useDataStore((s) => s.stackPool);
+  const load = useDataStore((s) => s.setCurrentRank);
+  const busy = useDataStore((s) => s.switching);
+  const [selection, select] = useState<[number, number] | null>(null);
+  const marks = useDataStore((s) => s.marks[s.summary?.rank ?? -1]);
+  const saveMark = useDataStore((s) => s.saveMark);
+  const regions = useMemo(() => [...data.annotations, ...(marks ?? [])], [data.annotations, marks]);
+  const loadRegion = useCallback((region: [number, number] | null) => {
+    if (busy) return;
+    select(null);
+    void load(useDataStore.getState().currentRank, { region });
+  }, [busy, load]);
   const [stackQuery, setStackQuery] = useState("");
   const stackTerms = useMemo(() => normalizeStackTerms(stackQuery), [stackQuery]);
-  const stackFrameTexts = useMemo(() => framePool.map(frameText), [framePool]);
+  const stackFrameTexts = useMemo(() => stackTerms.length ? framePool.map(frameText) : [], [framePool, stackTerms.length]);
   const stackMatches = useMemo(() => {
     if (stackTerms.length === 0) return [];
     const out: TimelineAlloc[] = [];
@@ -300,7 +312,10 @@ export default function PhaseTimeline({
     // view-range units differ between modes. viewRangeRef / manualYRangeRef
     // / rulersRef / invalidate are all imperative plumbing; deliberately
     // omitted from deps so this only fires when the x-axis basis changes.
-    if (xAxisMode === "event") {
+    if (data.region && data.region[1] > data.region[0]) {
+      const [a, b] = data.region;
+      viewRangeRef.current = [usToView(a), Math.max(usToView(a) + 1, usToView(b))];
+    } else if (xAxisMode === "event") {
       viewRangeRef.current = [0, totalXRange];
     } else {
       viewRangeRef.current = [data.time_min, data.time_max];
@@ -311,7 +326,7 @@ export default function PhaseTimeline({
     hoverRulerIdRef.current = null;
     lastPlotClickRef.current = null;
     invalidate();
-  }, [data.time_min, data.time_max, xAxisMode, totalXRange]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data.time_min, data.time_max, data.region, xAxisMode, totalXRange]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Scale helpers: read the current ref each call, so mouse handlers
   // and hitTest always see the latest pan/zoom without needing the
@@ -405,6 +420,13 @@ export default function PhaseTimeline({
     viewRangeRef.current = clampXRange(center - targetSpan / 2, center + targetSpan / 2);
     invalidate();
   }, [stackMatches, selectedAlloc, setSelectedAlloc, usToView, viewRangeRef, xAxisMode, clampXRange]);
+
+  const zoomSelection = () => {
+    if (!selection) return;
+    viewRangeRef.current = clampXRange(usToView(selection[0]), usToView(selection[1]));
+    manualYRangeRef.current = null;
+    invalidate();
+  };
 
   const resetView = useCallback(() => {
     if (xAxisMode === "event") viewRangeRef.current = [0, totalXRange];
@@ -711,7 +733,7 @@ export default function PhaseTimeline({
       // slide past the right edge: stripBuffer is time-ordered per alloc.
       if (buf) {
         ctx.globalAlpha = 0.92;
-        ctx.font = FONT_MONO_SM;
+        ctx.font = FONT_MONO;
         const plotLeftM = MARGIN.left;
         const plotRightM = MARGIN.left + plotW;
         const plotBotM = MARGIN.top + plotH;
@@ -779,13 +801,13 @@ export default function PhaseTimeline({
           const label = alloc.isHidden
             ? "hidden allocations"
             : (formatTopFrame(alloc.top_frame_idx, framePool) || `0x${alloc.addr.toString(16)}`);
-          const maxChars = Math.floor(bestW / 6.5);
-          const text = label.length > maxChars ? label.slice(0, maxChars - 1) + "\u2026" : label;
-          ctx.fillStyle = "rgba(250,250,250,0.95)";
-          ctx.fillText(text, bestX1 + 4, bestY1 + 12);
-          if (bestH > 26) {
-            ctx.fillStyle = "rgba(250,250,250,0.55)";
-            ctx.fillText(formatBytes(alloc.size), bestX1 + 4, bestY1 + 24);
+          const top = Math.max(bestY1, MARGIN.top);
+          const visibleH = Math.min(plotBotM, bestY1 + bestH) - top;
+          if (visibleH < 16) continue;
+          ctx.fillStyle = "#fff";
+          blockLabel(ctx, label, bestX1, top, bestW, Math.min(visibleH, 18), true);
+          if (visibleH >= 34) {
+            blockLabel(ctx, formatBytes(alloc.size), bestX1, top + 17, bestW, 15, true);
           }
         }
         ctx.globalAlpha = 1;
@@ -797,7 +819,7 @@ export default function PhaseTimeline({
           if (alloc.isHidden) continue;
           if (alloc.free_requested_us <= 0) continue;
           if (alloc.size * yScale < 0.5) continue;
-          const frqN = alloc.free_requested_us - t0;
+          const frqN = usToView(alloc.free_requested_us) - t0;
           ctx.fillStyle = "rgba(248,113,113,0.38)";
           const off0 = alloc.stripOffset;
           const count = alloc.stripCount;
@@ -856,6 +878,7 @@ export default function PhaseTimeline({
       }
 
       // Anomaly flags — capped to top N by severity to keep the plot readable
+      let lastFlag = -Infinity;
       const flagLimit = Math.min(anomalies.length, TIMELINE_FLAG_LIMIT);
       for (let ai = 0; ai < flagLimit; ai++) {
         const anomaly = anomalies[ai];
@@ -863,6 +886,8 @@ export default function PhaseTimeline({
         if (vAlloc > tMax || vAlloc < tMin) continue;
         const x = timeToX(vAlloc);
         if (x < MARGIN.left || x > MARGIN.left + plotW) continue;
+        if (Math.abs(x - lastFlag) < 12) continue;
+        lastFlag = x;
         const color = ANOMALY_COLORS[anomaly.type] || "#f87171";
         ctx.fillStyle = color;
         ctx.beginPath();
@@ -893,7 +918,7 @@ export default function PhaseTimeline({
 
       // X axis — ticks + labels
       ctx.textAlign = "center"; ctx.fillStyle = COLOR_AXIS; ctx.font = FONT_MONO;
-      const xTicks = Math.min(8, Math.floor(plotW / 100));
+      const xTicks = Math.max(1, Math.min(8, Math.floor(plotW / 100)));
       for (let i = 0; i <= xTicks; i++) {
         const t = tMin + ((tMax - tMin) / xTicks) * i;
         const tx = timeToX(t);
@@ -902,7 +927,7 @@ export default function PhaseTimeline({
         const label = displayXAxisMode === "event"
           ? `#${Math.round(t).toLocaleString()}`
           : `${((t - data.time_min) / 1e6).toFixed(2)}s`;
-        ctx.fillText(label, tx, height - 14);
+        ctx.fillText(label, Math.min(tx, width - 3 - ctx.measureText(label).width / 2), height - 14);
       }
       // X axis label
       ctx.textAlign = "right";
@@ -1001,6 +1026,34 @@ export default function PhaseTimeline({
         displayXAxisMode, data.time_min, yToBytes, xToTime);
     }
 
+    // Stages use allocator coordinates, so they track both display axes.
+    ctx.save();
+    ctx.font = FONT_MONO;
+    let lastEnd = MARGIN.left;
+    for (const r of data.annotations) {
+      const left = Math.max(lastEnd, timeToX(usToView(r.start)));
+      const right = Math.min(MARGIN.left + plotW, timeToX(usToView(r.end)));
+      if (right <= left) continue;
+      ctx.fillStyle = "rgba(217,249,157,.12)";
+      ctx.fillRect(left, 35, right - left, 19);
+      ctx.fillStyle = COLOR_ACCENT;
+      blockLabel(ctx, r.name, left, 35, right - left, 19);
+      lastEnd = right + 2;
+    }
+    const range = selection ?? data.region;
+    if (range) {
+      const left = Math.max(MARGIN.left, timeToX(usToView(range[0])));
+      const right = Math.min(MARGIN.left + plotW, timeToX(usToView(range[1])));
+      if (right > left) {
+        ctx.fillStyle = COLOR_ACCENT;
+        ctx.fillRect(left, 56, right - left, 2);
+        if (selection) {
+          ctx.fillStyle = "rgba(217,249,157,.10)";
+          ctx.fillRect(left, MARGIN.top, right - left, plotH);
+        }
+      }
+    }
+    ctx.restore();
     // Selection rectangle
     if (selRect) {
       drawSelectionRect(ctx, selRect,
@@ -1015,7 +1068,7 @@ export default function PhaseTimeline({
   // hoverAlloc / hoverAnomaly are NOT in deps: they live in refs and
   // the rAF loop picks up changes via invalidate(). Adding them would
   // undo the whole point of the refactor.
-  }, [data, allocs, stripBuffer, anomalies, width, height, timeToX, xToTime, usToView, bytesToY, yToBytes, plotW, plotH, selectedAlloc, stripIndex, framePool, maxBytesFull, materializeRuler, closeRectForRuler, stackMatchSet, timeOrigin, displayXAxisMode]);
+  }, [data, allocs, stripBuffer, anomalies, width, height, timeToX, xToTime, usToView, bytesToY, yToBytes, plotW, plotH, selectedAlloc, stripIndex, framePool, maxBytesFull, materializeRuler, closeRectForRuler, stackMatchSet, timeOrigin, displayXAxisMode, selection]);
 
 
   const hitTest = useCallback(
@@ -1190,8 +1243,7 @@ export default function PhaseTimeline({
         return;
       }
 
-      // Plain drag pans the zoomed view, matching the official d3-zoom
-      // interaction. Shift+drag remains the explicit box-zoom gesture.
+      // Pan while Ctrl/Cmd is held.
       if (panDragRef.current) {
         const pan = panDragRef.current;
         const dx = mx - pan.x;
@@ -1230,9 +1282,9 @@ export default function PhaseTimeline({
   );
 
   const handleWheel = useCallback(
-    (e: React.WheelEvent) => {
+    (e: WheelEvent) => {
       e.preventDefault();
-      const rect = e.currentTarget.getBoundingClientRect();
+      const rect = canvasRef.current!.getBoundingClientRect();
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
       if (mx < MARGIN.left || mx > MARGIN.left + plotW || my < MARGIN.top || my > MARGIN.top + plotH) return;
@@ -1245,8 +1297,7 @@ export default function PhaseTimeline({
       const newMin = cursorT - newSpan * leftFrac;
       viewRangeRef.current = clampXRange(newMin, newMin + newSpan);
 
-      // Ctrl/trackpad pinch and Shift+wheel also zoom Y around the cursor.
-      if (e.shiftKey || e.ctrlKey) {
+      if (e.shiftKey) {
         const [y0, y1] = manualYRangeRef.current ?? yRangeRef.current;
         const cursorB = yToBytes(my);
         const yFrac = (cursorB - y0) / Math.max(1e-9, y1 - y0);
@@ -1260,39 +1311,60 @@ export default function PhaseTimeline({
   );
 
 
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      const key = e.key.toLowerCase();
-      keysDownRef.current.add(key);
+  useEffect(() => {
+    const canvas = canvasRef.current!;
+    canvas.addEventListener("wheel", handleWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", handleWheel);
+  }, [handleWheel]);
 
-      // Escape dismisses ruler
-      if (key === "escape") {
-        rulersRef.current = [];
-        hoverRulerIdRef.current = null;
-        rulerDragRef.current = null;
-        invalidate();
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    const key = e.key.toLowerCase();
+    if (e.ctrlKey || e.metaKey) {
+      if (key === "0") {
         e.preventDefault();
-        return;
+        select(null);
+        resetView();
+        if (data.region) loadRegion(null);
+      } else if (key === "f") {
+        e.preventDefault();
+        canvasRef.current?.parentElement?.querySelector("input")?.focus();
       }
+      return;
+    }
+    if (key === "z" && e.shiftKey) { zoomSelection(); return; }
+    if (key === "k" && selection && !busy && !e.repeat) {
+      saveMark(selection);
+      return;
+    }
+    keysDownRef.current.add(key);
 
-      if (key === "delete" || key === "backspace") {
-        if (hoverRulerIdRef.current != null) {
-          deleteRuler(hoverRulerIdRef.current);
-          e.preventDefault();
-        }
-        return;
-      }
+    // Escape dismisses ruler
+    if (key === "escape") {
+      select(null);
+      rulersRef.current = [];
+      hoverRulerIdRef.current = null;
+      rulerDragRef.current = null;
+      invalidate();
+      e.preventDefault();
+      return;
+    }
 
-      // Ctrl/Cmd+C copy trace is handled by <TimelineDetailPanel /> since
-      // that component owns the current AllocationDetail.
-
-      // Navigation keys are handled by rAF loop below
-      if ("adws".includes(key) || key.startsWith("arrow")) {
+    if (key === "delete" || key === "backspace") {
+      if (hoverRulerIdRef.current != null) {
+        deleteRuler(hoverRulerIdRef.current);
         e.preventDefault();
       }
-    },
-    [deleteRuler],
-  );
+      return;
+    }
+
+    // Ctrl/Cmd+C copy trace is handled by <TimelineDetailPanel /> since
+    // that component owns the current AllocationDetail.
+
+    // Navigation keys are handled by rAF loop below
+    if ("adws".includes(key) || key.startsWith("arrow")) {
+      e.preventDefault();
+    }
+  };
 
   const handleKeyUp = useCallback((e: React.KeyboardEvent) => {
     keysDownRef.current.delete(e.key.toLowerCase());
@@ -1314,6 +1386,12 @@ export default function PhaseTimeline({
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
 
+      if (my >= 35 && my <= 54 && mx >= MARGIN.left && mx <= MARGIN.left + plotW) {
+        const t = xToTime(mx);
+        const hit = data.annotations.find((r) => usToView(r.start) <= t && t <= usToView(r.end));
+        if (hit) loadRegion([hit.start, hit.end]);
+        return;
+      }
       const rulerHit = hitTestRuler(mx, my);
       if (rulerHit?.close) {
         deleteRuler(rulerHit.id);
@@ -1337,7 +1415,7 @@ export default function PhaseTimeline({
         return;
       }
 
-      if (e.shiftKey) {
+      if (!e.ctrlKey && !e.metaKey) {
         // Shift+drag = selection rectangle / zoom-to-box.
         const sx = Math.max(MARGIN.left, Math.min(MARGIN.left + plotW, mx));
         const sy = Math.max(MARGIN.top, Math.min(MARGIN.top + plotH, my));
@@ -1345,7 +1423,7 @@ export default function PhaseTimeline({
         return;
       }
 
-      // Plain drag = pan. Seed Y from the current painted range so
+      // Ctrl/Cmd drag = pan. Seed Y from the current painted range so
       // panning vertically works even when auto-fit is active.
       panDragRef.current = {
         x: mx,
@@ -1355,7 +1433,7 @@ export default function PhaseTimeline({
         moved: false,
       };
     },
-    [plotW, plotH, viewRangeRef, hitTestRuler, deleteRuler],
+    [plotW, plotH, viewRangeRef, hitTestRuler, deleteRuler, data.annotations, xToTime, usToView, loadRegion],
   );
 
   const handleMouseUp = useCallback(
@@ -1419,6 +1497,18 @@ export default function PhaseTimeline({
           const cy2 = Math.min(MARGIN.top + plotH, Math.max(selStartRef.current.y, my));
           const newTMin = xToTime(cx1);
           const newTMax = xToTime(cx2);
+          if (!e.shiftKey && !e.altKey) {
+            if (dx > 5) {
+              const events = eventTimesArr;
+              const source = (t: number) => xAxisMode === "event" && events?.length
+                ? data.time_min + events[Math.max(0, Math.min(events.length - 1, t))] : t;
+              select([source(Math.floor(newTMin)), source(Math.ceil(newTMax))]);
+            }
+            selStartRef.current = null;
+            selRectRef.current = null;
+            invalidate();
+            return;
+          }
           const minSpan = xAxisMode === "event" ? 1 : 100;
           if (newTMax - newTMin > minSpan) {
             viewRangeRef.current = [newTMin, newTMax];
@@ -1460,14 +1550,14 @@ export default function PhaseTimeline({
       selRectRef.current = null;
       invalidate();
     },
-    [hitTest, xToTime, yToBytes, plotW, plotH, xAxisMode, setSelectedAlloc, allocs, toStoredRuler, maybeResetFromShortDoubleClick],
+    [hitTest, xToTime, yToBytes, plotW, plotH, xAxisMode, setSelectedAlloc, allocs, toStoredRuler, maybeResetFromShortDoubleClick, eventTimesArr, data.time_min],
   );
 
   const cursorStyle = rulerDragRef.current
     ? (rulerDragRef.current.type === "vertical" ? "ns-resize" : "ew-resize")
     : panDragRef.current
       ? "grabbing"
-      : "grab";
+      : "crosshair";
   const stackMatchLabel = stackTerms.length === 0
     ? ""
     : `${selectedStackMatchOrdinal >= 0 ? selectedStackMatchOrdinal + 1 : 0}/${stackMatches.length}`;
@@ -1475,6 +1565,26 @@ export default function PhaseTimeline({
   return (
     <div>
       <div style={{ position: "relative", cursor: cursorStyle }}>
+        <div className="region-tools">
+          {selection && <>
+            <span>{selection.join(" – ")}</span>
+            <button onClick={zoomSelection}>Zoom</button>
+            <button className="primary" disabled={busy} onClick={() => loadRegion(selection)}>Load stacks</button>
+            <button aria-label="Clear selection" onClick={() => select(null)}>×</button>
+          </>}
+          {!selection && regions.length > 0 && (
+            <select aria-label="Load training region" value="" disabled={busy}
+              onChange={(e) => {
+                const r = regions[Number(e.target.value)];
+                if (r) loadRegion([r.start, r.end]);
+              }}>
+              <option disabled value="">Load region…</option>
+              {regions.map((r, i) => <option key={i} value={i}>{r.name} · {r.start}–{r.end}</option>)}
+            </select>
+          )}
+          {data.region && <button disabled={busy} title={data.region.join(" – ")} onClick={() => loadRegion(null)}>Full trace</button>}
+          {!selection && !data.region && !regions.length && <span>Drag to select a region</span>}
+        </div>
         <div
           className="tl-stack-search"
           onMouseDown={(e) => e.stopPropagation()}
@@ -1528,7 +1638,7 @@ export default function PhaseTimeline({
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onMouseMove={handleMouseMove}
-          onWheel={handleWheel}
+          onBlur={() => keysDownRef.current.clear()}
 
           onMouseDown={handleMouseDown}
           onMouseUp={handleMouseUp}

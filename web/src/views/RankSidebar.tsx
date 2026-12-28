@@ -96,6 +96,7 @@ const Row = memo(function Row({
         (isSelected ? " is-selected" : "") +
         (loaded ? "" : " is-pending")
       }
+      disabled={!loaded}
       onClick={handleClick}
       title={loaded ? `${tag} · peak ${formatBytes(peakBytes)}` : `${tag} loading…`}
     >
@@ -127,8 +128,8 @@ const STYLES = `
     flex-direction: column;
     background: var(--bg);
     border-right: 1px solid var(--border);
-    width: 176px;
-    min-width: 176px;
+    width: 188px;
+    min-width: 188px;
     transition: width 140ms var(--ease), min-width 140ms var(--ease);
     overflow: hidden;
   }
@@ -142,7 +143,7 @@ const STYLES = `
     gap: 6px;
     padding: 4px 8px;
     border-bottom: 1px solid var(--divider);
-    font-size: 10px;
+    font-size: 12px;
     color: var(--fg-faint);
     flex: 0 0 auto;
     min-height: 26px;
@@ -171,7 +172,7 @@ const STYLES = `
     color: var(--fg-faint);
     cursor: pointer;
     padding: 0 4px;
-    font-size: 10px;
+    font-size: 12px;
     line-height: 14px;
     margin-left: auto;
   }
@@ -199,7 +200,7 @@ const STYLES = `
     width: 100%;
     color: var(--fg-muted);
     text-align: left;
-    min-height: 20px;
+    min-height: 32px;
   }
   .rank-sidebar.is-collapsed .rank-row {
     grid-template-columns: 1fr;
@@ -215,7 +216,7 @@ const STYLES = `
   .rank-row.is-pending { cursor: default; }
   .rank-row.is-pending:hover { background: transparent; }
   .rank-row-tag {
-    font-size: 10px;
+    font-size: 12px;
     letter-spacing: 0.02em;
     color: var(--fg);
   }

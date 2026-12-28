@@ -1,6 +1,9 @@
 export interface RankSummary {
+  ranges?: { name: string; start: number; end: number; volume: number }[];
   rank: number;
   total_reserved: number;
+  small_reserved: number;
+  large_reserved: number;
   total_allocated: number;
   total_active: number;
   segment_count: number;

@@ -2,17 +2,13 @@
 
 <img src="./docs/title.svg" alt="memviz/neo — high-performance, browser-native, multi-rank PyTorch GPU memory snapshot viewer" width="760"/>
 
-Drop `rank*.pickle`s into the page — everything parses, computes and renders
-locally. No backend, no upload, no waiting on someone else's server.
+Explore PyTorch CUDA and Ascend NPU allocator snapshots in the browser.
+Compare runs and load stacks for a selected training region.
 
-### [→ Open the app at junjzhang.github.io/memviz-neo ←](https://junjzhang.github.io/memviz-neo/)
+[中文使用说明与实测结果](docs/guide-zh.md)
 
 [![License: 0BSD](https://img.shields.io/badge/license-0BSD-d9f99d?style=flat-square&labelColor=0a0a0b)](./LICENSE)
 [![Stack: rust · wasm · webgl2](https://img.shields.io/badge/stack-rust%20%C2%B7%20wasm%20%C2%B7%20webgl2-d9f99d?style=flat-square&labelColor=0a0a0b)](#architecture)
-
-![welcome page](./docs/screenshots/hero.png)
-
-> 100% vibecoded. Not a single line written by a human. Prompts all the way down.
 
 </div>
 
@@ -30,7 +26,7 @@ default viewer makes it hard to see. `memviz/neo` is a rebuild around:
    Memory + Segment timelines, `bytes × lifetime` flame graph, per-rank
    peak bars.
 
-![dashboard overview](./docs/screenshots/overview.png)
+![Rank overview and comparison](./docs/screenshots/comparison.png)
 
 ## How it compares
 
@@ -59,9 +55,7 @@ laptop, Intel iGPU, 120 Hz.
 | Pan/zoom @ ~18 k allocs       | —              | —                  | **120 fps · p95 8.3 ms** |
 | 8-rank wall-clock             | ~1440 ms (seq.)| —                  | **~1000 ms (parallel)** |
 
-pytorch's parse is cheap because it defers layout until the user opens
-a view; we front-load interning, pairing, top-N and IR emit so every
-view switch after parse is free.
+These historical results predate regional stack loading. The current worker caches JSON per rank and computes the requested layout on demand.
 
 Reproduce: `node bench/{memviz,pytorch,desktop,render}.mjs` — see
 [`bench/README.md`](./bench/README.md).
@@ -71,8 +65,8 @@ Reproduce: `node bench/{memviz,pytorch,desktop,render}.mjs` — see
 
 ## Views
 
-- **Multi-Rank Overview** — one bar per rank, heights scale on peak, click to switch focus.
-- **Memory Timeline** — WebGL2 instanced strips for every alloc. Drag pans, wheel zooms at the cursor, `Shift`+drag zooms to a box, `WASD` pan/zoom X, `Shift+WASD` for Y, `R`/`T`+drag for rulers. X-axis toggles wall-clock μs ↔ event ordinal so dense phases stop collapsing into a smear.
+- **Overview · AI** compares reserved, allocated and peak bytes across ranks. Select **Compare run B** to load a second set of pickle files. Deltas use B minus A. Missing ranks stay visible. Named stages report cumulative allocation volume.
+- **Memory Timeline** uses WebGL2 strips. Drag to select a region and choose **Load stacks**. Press `K` to bookmark it, `Shift+Z` to zoom, `Ctrl/Cmd+0` to reset. Use Ctrl/Cmd-drag to pan, Alt-drag to zoom, WASD for navigation and R/T-drag for rulers.
 - **Segment Timeline** — one row per caching-allocator segment, allocs at their in-segment offset. Pan/zoom locks to Memory Timeline; selecting an alloc expands its row 30 → 120 px.
 - **Allocator State** — replays allocator trace events and draws the segment/block layout after each event, including segment alloc/free and pending-free blocks.
 - **Anomalies** — pending-free stalls + leak suspects, each cross-linked back to the timeline.
@@ -83,11 +77,21 @@ Reproduce: `node bench/{memviz,pytorch,desktop,render}.mjs` — see
 ## Usage
 
 Open the site (or run locally), point **Open Directory** at a folder of
-`rank*.pickle` files, pick worker count + detail level (`3k`/`10k`/`20k`/`all`).
+`rank*.pickle` files, pick worker count + detail level (`Region`/`3k`/`10k`/`20k`/`all`).
 Firefox/Safari fall back to multi-select file picker.
 
-Nothing leaves your machine — WASM parser in a `Worker`, WebGL2 on your
-GPU, zero `fetch()` beyond the bundle.
+Static viewing and comparison run locally. **Region** draws an aggregate until
+you load a time or event range. It expands up to 20,000 intersecting allocations.
+Choose **all** to expand all matches. Pickle decoding and event pairing still
+process the full input. Only the selected detail stacks are decoded from the
+worker's JSON cache for layout and sent to the main thread.
+
+For named ranges, install the Python package in your existing PyTorch environment
+with `python -m pip install ./python`. For the optional AI service, build the web
+app and run `python -m memviz_neo.serve` from the repository root. Open the
+printed session URL. Review the question, stage names, metrics and optional
+function names before sending. Only explicit requests contact the configured
+provider. [Capture example, credentials and validation](docs/guide-zh.md).
 
 ## Architecture
 
@@ -111,7 +115,7 @@ main thread ──► Zustand stores ──► React views ──► WebGL2 inst
 
 ## Develop
 
-Prereqs: `rustup target add wasm32-unknown-unknown`, `wasm-pack`, `pnpm`,
+Prereqs: `rustup target add wasm32-unknown-unknown`, `wasm-pack` (or matching `wasm-bindgen-cli`), `pnpm`,
 Node 22.
 
 ```bash
@@ -150,7 +154,7 @@ First-time setup: **Settings → Pages → Source: GitHub Actions**.
 
 Tracked in [#5](https://github.com/junjzhang/memviz-neo/issues/5).
 
-- [ ] [**Multi-rank diff + insights**](https://github.com/junjzhang/memviz-neo/issues/2) — side-by-side comparison across ranks of the same run, auto-surfaced observations (peak skew, allocator stalls, leak suspects concentrated on one rank).
+- [x] [**Multi-rank diff + insights**](https://github.com/junjzhang/memviz-neo/issues/2) — side-by-side comparison across ranks of the same run, auto-surfaced observations (peak skew, allocator stalls, leak suspects concentrated on one rank).
 - [ ] [**Agent-friendly interface**](https://github.com/junjzhang/memviz-neo/issues/3) — headless CLI + exposed parser/analysis primitives so code agents can consume snapshots via scripted calls and skill invocations, not just the browser UI.
 - [ ] [**Better anomaly detection**](https://github.com/junjzhang/memviz-neo/issues/4) — beyond pending-free + large-long-lived: fragmentation patterns, cross-rank outliers, allocator misconfiguration heuristics.
 

@@ -19,8 +19,8 @@ interface NavOpts {
 
 /**
  * Continuous smooth pan/zoom via rAF while WASD / arrow keys are held.
- * - Plain WASD / arrows: pan/zoom the X axis.
- * - Shift+WS / Shift+↑↓:  zoom Y around the view center.
+ * - W/S zoom X, A/D or left/right pan X, up/down pan Y.
+ * - Shift+WS:  zoom Y around the view center.
  * - Shift+AD / Shift+←→:  pan Y.
  * Writes viewRangeRef / manualYRangeRef directly; the render loop picks
  * up the mutation and repaints. Restarts when the axis basis (mode,
@@ -39,10 +39,10 @@ export function useNavigation({
       if (!running) return;
       const keys = keysDownRef.current;
       const shift = keys.has("shift");
-      const hasYZoom = shift && (keys.has("w") || keys.has("s") || keys.has("arrowup") || keys.has("arrowdown"));
-      const hasYPan  = shift && (keys.has("a") || keys.has("d") || keys.has("arrowleft") || keys.has("arrowright"));
+      const hasYZoom = shift && (keys.has("w") || keys.has("s"));
+      const hasYPan = keys.has("arrowup") || keys.has("arrowdown") || shift && (keys.has("a") || keys.has("d") || keys.has("arrowleft") || keys.has("arrowright"));
       const hasXNav = !shift && (keys.has("a") || keys.has("d") || keys.has("w") || keys.has("s")
-        || keys.has("arrowleft") || keys.has("arrowright") || keys.has("arrowup") || keys.has("arrowdown"));
+        || keys.has("arrowleft") || keys.has("arrowright"));
 
       if (hasYZoom) {
         // Shift+W/S → zoom Y around the view center. Seeds the manual
@@ -54,14 +54,14 @@ export function useNavigation({
         const c = (yMin0 + yMax0) / 2;
         const peakCap = (peakBytes || yMax0) * 1.1;
         let nYMin = yMin0, nYMax = yMax0;
-        if (keys.has("w") || keys.has("arrowup")) {
+        if (keys.has("w")) {
           const ns = span * zoomRate;
           if (ns > Math.max(1, peakCap * 0.001)) {
             nYMin = Math.max(0, c - ns / 2);
             nYMax = nYMin + ns;
           }
         }
-        if (keys.has("s") || keys.has("arrowdown")) {
+        if (keys.has("s")) {
           const ns = Math.min(peakCap, span / zoomRate);
           nYMin = Math.max(0, c - ns / 2);
           nYMax = Math.min(peakCap, nYMin + ns);
@@ -81,11 +81,11 @@ export function useNavigation({
         const peakCap = (peakBytes || yMax0) * 1.1;
         const panRate = span * 0.02;
         let nYMin = yMin0, nYMax = yMax0;
-        if (keys.has("d") || keys.has("arrowright")) {
+        if (keys.has("arrowup") || keys.has("d") || keys.has("arrowright")) {
           nYMax = Math.min(peakCap, yMax0 + panRate);
           nYMin = nYMax - span;
         }
-        if (keys.has("a") || keys.has("arrowleft")) {
+        if (keys.has("arrowdown") || keys.has("a") || keys.has("arrowleft")) {
           nYMin = Math.max(0, yMin0 - panRate);
           nYMax = nYMin + span;
         }
@@ -114,7 +114,7 @@ export function useNavigation({
           newMax = Math.min(absMax, tMax + panRate);
           newMin = newMax - range;
         }
-        if (keys.has("w") || keys.has("arrowup")) {
+        if (keys.has("w")) {
           const nr = range * zoomRate;
           if (nr > minRange) {
             const c = (newMin + newMax) / 2;
@@ -122,7 +122,7 @@ export function useNavigation({
             newMax = Math.min(absMax, newMin + nr);
           }
         }
-        if (keys.has("s") || keys.has("arrowdown")) {
+        if (keys.has("s")) {
           const nr = Math.min(fullRange, range / zoomRate);
           const c = (newMin + newMax) / 2;
           newMin = Math.max(absMin, c - nr / 2);

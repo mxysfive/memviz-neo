@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfigProvider, theme } from "antd";
+import Overview from "./views/Overview";
 import Layout from "./components/Layout";
 import FileSelector from "./components/FileSelector";
 import BottomTray, { type TrayTab } from "./components/BottomTray";
@@ -76,6 +77,7 @@ function Dashboard() {
   const segmentRows = useDataStore((s) => s.segmentRows);
   const segments = useDataStore((s) => s.segments);
   const traceEvents = useDataStore((s) => s.traceEvents);
+  const loadedRank = useDataStore((s) => s.summary?.rank);
   const currentRank = useDataStore((s) => s.currentRank);
   const error = useDataStore((s) => s.error);
   const switching = useDataStore((s) => s.switching);
@@ -140,7 +142,8 @@ function Dashboard() {
     [tlHeight, availableH, startDrag, setPhaseRatio],
   );
 
-  const [mainView, setMainView] = useState<"timeline" | "state" | "flame">("timeline");
+  const [openedOverview, setOpenedOverview] = useState(false);
+  const [mainView, setMainView] = useState<"overview" | "timeline" | "state" | "flame">("timeline");
   // Flamegraph drill-in root, lifted up so the bottom Top Allocs can
   // filter to "stack contains this frame". -1 = "All" (no filter).
   const [flameRoot, setFlameRoot] = useState<{ idx: number; label: string }>({
@@ -162,16 +165,6 @@ function Dashboard() {
     w.__viewRange = viewRangeRef;
     w.__store = useDataStore;
   }
-  useEffect(() => {
-    if (!timeline) return;
-    if (xAxisMode === "event") {
-      const n = eventTimes ? eventTimes.length - 1 : 0;
-      viewRangeRef.current = [0, Math.max(1, n)];
-    } else {
-      viewRangeRef.current = [timeline.time_min, timeline.time_max];
-    }
-  }, [timeline?.time_min, timeline?.time_max, xAxisMode, eventTimes]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const tabs = useMemo<TrayTab[]>(() => {
     // Flamegraph mode: tray is the table extension of the flame view —
     // only Top Allocs, filtered by whatever frame the user drilled into.
@@ -238,6 +231,8 @@ function Dashboard() {
           <div ref={tlRef} className="track timeline-track">
             <div className="track-head mono">
               <div className="main-view-tabs">
+                <button className={mainView === "overview" ? "is-active" : ""}
+                  onClick={() => { setOpenedOverview(true); setMainView("overview"); }}>Overview · AI</button>
                 <button
                   className={mainView === "timeline" ? "is-active" : ""}
                   onClick={() => setMainView("timeline")}
@@ -292,11 +287,14 @@ function Dashboard() {
                 ) : mainView === "state" ? (
                   <span className="faint"> · {traceEvents.length} events</span>
                 ) : (
-                  flame && <span className="faint"> · {flame.totalWeight.toLocaleString()} {pressureUnit}</span>
+                  mainView === "flame" && flame && <span className="faint"> · {flame.totalWeight.toLocaleString()} {pressureUnit}</span>
                 )}
               </span>
             </div>
-            {mainView === "timeline" ? (
+            {openedOverview && <div hidden={mainView !== "overview"}>
+              <Overview openRank={(rank) => { selectRank(rank); setMainView("timeline"); }} />
+            </div>}
+            {mainView === "overview" ? null : mainView === "timeline" ? (
               <div className="tl-frame">
                 <div
                   className="tl-phase-slot"
@@ -304,6 +302,7 @@ function Dashboard() {
                 >
                   {timeline && tlWidth > 0 ? (
                     <PhaseTimeline
+                      key={loadedRank}
                       data={timeline}
                       allocs={timelineAllocs}
                       anomalies={anomalies}
@@ -382,12 +381,12 @@ function Dashboard() {
                 tray is collapsed so no scroll appears at rest. */}
             <div className="tl-tray-spacer" />
           </div>
-          <BottomTray
+          {mainView !== "overview" && <BottomTray
             tabs={tabs}
             defaultActiveId="details"
             expandTrigger={trayTrigger}
             expandActiveId="details"
-          />
+          />}
         </div>
       </div>
     </Layout>

@@ -53,3 +53,13 @@ jobs:
       - name: Typecheck + build
         working-directory: web
         run: pnpm build
+
+      - name: Check regional stacks and profile comparison
+        working-directory: web
+        run: node scripts/test-analysis.mjs
+
+      - name: Check capture and AI protocols
+        run: PYTHONPATH=python python3 -m unittest discover -s python/tests
+
+      - name: Check snapshot import
+        run: cargo test --manifest-path wasm/Cargo.toml

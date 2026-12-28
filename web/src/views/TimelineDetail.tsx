@@ -10,13 +10,19 @@ import { formatBytes, isInternalFrame } from "../utils";
 
 const SHORTCUTS: [string, string][] = [
   ["WASD", "pan/zoom X"],
+  ["← ↑ ↓ →", "pan X / Y"],
   ["⇧WASD", "pan/zoom Y"],
   ["R + drag", "mem ruler"],
   ["T + drag", "time ruler"],
   ["Del", "delete ruler"],
   ["wheel", "zoom at cursor"],
-  ["drag", "pan"],
-  ["⇧drag", "zoom to box"],
+  ["Drag", "select region"],
+  ["K", "save region"],
+  ["Shift+Z", "zoom selection"],
+  ["Alt+drag", "zoom to box"],
+  ["Ctrl+drag", "pan"],
+  ["Ctrl+0", "full trace"],
+  ["Ctrl+F", "stack search"],
   ["dblclick", "reset"],
   ["Esc", "clear"],
   ["⌘C", "copy trace"],
@@ -44,6 +50,7 @@ export function TimelineDetailPanel() {
   const segments = useDataStore((s) => s.segments);
   const getDetail = useDataStore((s) => s.getDetail);
   const timeAxis = useDataStore((s) => s.timeline?.time_axis || "time_us");
+  const ranges = useDataStore((s) => s.timeline?.annotations);
   const detail = useMemo<AllocationDetail | null>(() => {
     if (!selectedAlloc) return null;
     return getDetail(currentRank, selectedAlloc.addr, selectedAlloc.alloc_us);
@@ -110,6 +117,12 @@ export function TimelineDetailPanel() {
             0x{detail.addr.toString(16)}
           </span>
         </div>
+        {ranges?.filter((r) => r.start <= detail.alloc_us && detail.alloc_us <= r.end).map((r, i) => (
+          <div className="stat" key={i}>
+            <span className="stat-label">Allocated in</span>
+            <span className="stat-value">{r.name}</span>
+          </div>
+        ))}
         {seg && (
           <div className="stat">
             <span className="stat-label">Segment</span>

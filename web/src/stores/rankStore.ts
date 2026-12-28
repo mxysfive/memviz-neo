@@ -1,6 +1,6 @@
 // Lightweight store for per-rank *summary* only. The big RankData for
 // each rank stays inside the layout worker — main thread doesn't cache
-// it here. During a 128-rank load the worker posts ~64 bytes per rank
+// it here. During a 128-rank load the worker posts aggregate statistics per rank
 // to this store; the dashboard requests the full RankData on demand
 // when the user switches to a rank (dataStore.setCurrentRank).
 //

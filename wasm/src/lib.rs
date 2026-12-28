@@ -123,6 +123,7 @@ fn intern_frames(d: &DictCell, pools: &mut Pools) -> u32 {
 /// config the snapshot was taken under).
 #[derive(Default)]
 struct RootMeta {
+    ranges: Vec<(String, i64, i64)>,
     /// PYTORCH_CUDA_ALLOC_CONF string, e.g. "expandable_segments:True".
     alloc_conf: String,
     /// Whether expandable_segments is on (from the parsed setting dict).
@@ -143,6 +144,13 @@ fn parse_snapshot(
     // allocator_settings is a nested dict; drill in and pull the fields
     // the header actually surfaces.
     let mut meta = RootMeta::default();
+    if let Some(ranges) = pickle::dict_get(root_dict, "memviz_ranges") {
+        pickle::with_list_items(&ranges, |item| {
+            if let Some(d) = pickle::as_dict(item) {
+                meta.ranges.push((rd_str(d, "name"), rd_int(d, "start"), rd_int(d, "end")));
+            }
+        });
+    }
     if let Some(sv) = pickle::dict_get(root_dict, "allocator_settings") {
         if let Some(sd) = pickle::as_dict(&sv) {
             meta.alloc_conf = rd_str(sd, "PYTORCH_CUDA_ALLOC_CONF");
@@ -306,7 +314,7 @@ fn build_allocations(
     segments_active_allocated: i64,
     pools: &Pools,
 ) -> (Vec<Allocation>, i64, i64, i64, i64) {
-    if traces.is_empty() { return (vec![], 0, 0, 0, 0); }
+    if traces.is_empty() { return (vec![], 0, 0, segments_active_allocated, segments_active_allocated); }
     struct P { raw_addr: i64, size: i64, time_us: i64, free_req: i64, stack_idx: u32 }
     let mut pending: HashMap<i64, P> = HashMap::new();
     let mut allocs = Vec::new();
@@ -455,13 +463,32 @@ pub fn parse_intern(data: &[u8], rank: i32, _layout_limit: i32) -> String {
         tr += s.total_size; ta += s.allocated_size; tac += s.active_size; sc += 1;
         for b in &s.blocks { bc += 1; if b.state == "active_allocated" { ab += b.size; } else if b.state == "inactive" { ib += b.size; } }
     }
+    let small_reserved: i64 = segments.iter().filter(|s| s.segment_type == "small").map(|s| s.total_size).sum();
+    let large_reserved: i64 = segments.iter().filter(|s| s.segment_type == "large").map(|s| s.total_size).sum();
     j.push_str(&format!(
-        "\"summary\":{{\"rank\":{rank},\"total_reserved\":{tr},\"total_allocated\":{ta},\"total_active\":{tac},\"segment_count\":{sc},\"block_count\":{bc},\"active_bytes\":{ab},\"inactive_bytes\":{ib},\"baseline\":{baseline},\"peak_bytes\":{peak},\"alloc_conf\":{},\"expandable_segments\":{},\"max_split_size\":{},\"gc_threshold\":{}}},",
+        "\"summary\":{{\"rank\":{rank},\"total_reserved\":{tr},\"small_reserved\":{small_reserved},\"large_reserved\":{large_reserved},\"total_allocated\":{ta},\"total_active\":{tac},\"segment_count\":{sc},\"block_count\":{bc},\"active_bytes\":{ab},\"inactive_bytes\":{ib},\"baseline\":{baseline},\"peak_bytes\":{peak},\"alloc_conf\":{},\"expandable_segments\":{},\"max_split_size\":{},\"gc_threshold\":{},",
         json_str(&meta.alloc_conf),
         meta.expandable_segments,
         meta.max_split_size,
         meta.gc_threshold,
     ));
+    // Cumulative allocation volume, not instantaneous live memory.
+    let mut prefix = vec![0i64];
+    if !meta.ranges.is_empty() {
+        for (action, _, size, ..) in &traces {
+            let delta = if action == "alloc" { *size } else { 0 };
+            prefix.push(prefix.last().unwrap() + delta);
+        }
+    }
+    j.push_str("\"ranges\":[");
+    for (i, (name, start, end)) in meta.ranges.iter().enumerate() {
+        if i > 0 { j.push(','); }
+        let first = traces.partition_point(|t| t.3 < *start);
+        let last = traces.partition_point(|t| t.3 <= *end);
+        let volume = prefix[last] - prefix[first];
+        j.push_str(&format!("{{\"name\":{},\"start\":{start},\"end\":{end},\"volume\":{volume}}}", json_str(name)));
+    }
+    j.push_str("]},");
     let time_axis = if uses_event_ord { "event_ordinal" } else { "time_us" };
     j.push_str(&format!("\"timeline\":{{\"time_min\":{t_min},\"time_max\":{t_max},\"time_axis\":{},\"peak_bytes\":{peak},\"baseline\":{baseline},\"allocation_count\":{}}},", json_str(time_axis), allocs.len()));
 
@@ -536,4 +563,30 @@ pub fn parse_intern(data: &[u8], rank: i32, _layout_limit: i32) -> String {
     j.push_str("]");
 
     j.push('}'); j
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_without_traces_still_has_live_memory() {
+        let (allocs, _, _, peak, baseline) = build_allocations(&[], 8192, &Pools::new());
+        assert!(allocs.is_empty());
+        assert_eq!((peak, baseline), (8192, 8192));
+    }
+
+    #[test]
+    fn ranges_and_pool_sizes_survive_pickle_import() {
+        // Protocol 4 dictionary with a timestamp-free native trace.
+        let data = b"\x80\x04\x95\xb5\x00\x00\x00\x00\x00\x00\x00}\x94(\x8c\x08segments\x94]\x94}\x94(\x8c\x0csegment_type\
+                     \x94\x8c\x05small\x94\x8c\x0atotal_size\x94M\x00\x10ua\x8c\x0ddevice_traces\x94]\
+                     \x94]\x94}\x94(\x8c\x06action\x94\x8c\x05alloc\x94\x8c\x04addr\x94K\x07\x8c\x04size\x94K@uaa\
+                     \x8c\x0dmemviz_ranges\x94]\x94}\x94(\x8c\x04name\x94\x8c\x07forward\x94\x8c\x05star\
+                     t\x94K\x00\x8c\x03end\x94K\x00uau.";
+        let json = parse_intern(data, 3, 0);
+        assert!(json.contains(r#""small_reserved":4096"#));
+        assert!(json.contains(r#""name":"forward","start":0,"end":0,"volume":64"#));
+        assert!(json.contains(r#""time_axis":"event_ordinal""#));
+    }
 }

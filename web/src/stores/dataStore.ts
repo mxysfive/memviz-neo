@@ -21,6 +21,8 @@ import { formatTopFrame } from "../utils";
 // clones the RankData back to main. ~20-50ms per switch.
 
 interface DataState {
+  marks: Record<number, TimelineData["annotations"]>;
+  saveMark: (range: [number, number]) => void;
   currentRank: number;
   summary: RankSummary | null;
   segments: SegmentInfo[];
@@ -65,7 +67,7 @@ interface DataState {
   /** Underlying RankData for the current rank (needed for getDetail). */
   _currentData: RankData | null;
 
-  setCurrentRank: (rank: number, opts?: { force?: boolean }) => Promise<void>;
+  setCurrentRank: (rank: number, opts?: { force?: boolean; region?: [number, number] | null }) => Promise<void>;
   getDetail: (rank: number, addr: number, alloc_us: number) => AllocationDetail | null;
   focusAnomaly: (anomaly: Anomaly) => void;
   clearFocus: () => void;
@@ -106,9 +108,15 @@ function applyRankData(data: RankData | null, rank: number): Partial<DataState> 
 }
 
 // De-dupe concurrent setCurrentRank calls for the same rank + render limit.
-let inflight: { rank: number; layoutLimit: number; promise: Promise<void> } | null = null;
+let inflight: { key: string; promise: Promise<void> } | null = null;
 
 export const useDataStore = create<DataState>((set, get) => ({
+  marks: {},
+  saveMark: ([start, end]) => set(({ marks, currentRank }) => {
+    const existing = marks[currentRank] ?? [];
+    const entry = { name: `Region ${existing.length + 1}`, start, end };
+    return { marks: { ...marks, [currentRank]: [...existing, entry] } };
+  }),
   currentRank: 0,
   summary: null,
   segments: [],
@@ -139,29 +147,28 @@ export const useDataStore = create<DataState>((set, get) => ({
   setSelectedAlloc: (a) => set({ selectedAlloc: a }),
   _currentData: null,
 
-  setCurrentRank: async (rank: number, opts?: { force?: boolean }) => {
+  setCurrentRank: async (rank: number, opts?: { force?: boolean; region?: [number, number] | null }) => {
     const current = get();
-    if (!opts?.force && current.currentRank === rank && current._currentData !== null) return;
-    const layoutLimit = getLayoutLimit();
-    if (inflight && inflight.rank === rank && inflight.layoutLimit === layoutLimit) return inflight.promise;
-
     const pool = getActivePool();
     if (!pool) return;
+    const layoutLimit = getLayoutLimit();
+    const region = opts?.region === null ? undefined : opts?.region ??
+      (rank === current.summary?.rank ? current.timeline?.region : undefined);
+    const key = JSON.stringify([rank, layoutLimit, region]);
+    if (inflight?.key === key) return inflight.promise;
+    if (!inflight && !opts?.force && opts?.region === undefined && current.summary?.rank === rank) return;
 
-    set({ switching: true, currentRank: rank });
-
-    const promise = (async () => {
-      try {
-        const data = await pool.requestFull(rank, { layoutLimit });
-        set(applyRankData(data, rank));
-      } catch (err: any) {
-        set({ switching: false, error: String(err) });
-      } finally {
-        if (inflight && inflight.rank === rank && inflight.layoutLimit === layoutLimit) inflight = null;
+    set({ switching: true, currentRank: rank, error: null });
+    const promise = pool.requestFull(rank, { layoutLimit, region }).then((data) => {
+      if (inflight?.promise === promise) set(applyRankData(data, rank));
+    }).catch((err) => {
+      if (inflight?.promise === promise) {
+        set({ switching: false, currentRank: get().summary?.rank ?? rank, error: String(err) });
       }
-    })();
-
-    inflight = { rank, layoutLimit, promise };
+    }).finally(() => {
+      if (inflight?.promise === promise) inflight = null;
+    });
+    inflight = { key, promise };
     return promise;
   },
 
@@ -220,6 +227,6 @@ export const useDataStore = create<DataState>((set, get) => ({
 
   resetData: () => {
     inflight = null;
-    set({ ...applyRankData(null, 0), error: null });
+    set({ ...applyRankData(null, 0), marks: {}, error: null });
   },
 }));

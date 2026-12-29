@@ -161,10 +161,9 @@ impl<'a> Parser<'a> {
                 }
                 OP_APPENDS => {
                     let m = self.marks.pop().ok_or("APPENDS: no mark")?;
-                    let items: Vec<ValueRc> = self.stack.drain(m..).collect();
-                    let list = self.stack.last().ok_or("APPENDS no list")?;
+                    let list = self.stack.get(m.wrapping_sub(1)).ok_or("APPENDS no list")?.clone();
                     match list.as_ref() {
-                        Value::List(cell) => cell.borrow_mut().extend(items),
+                        Value::List(cell) => cell.borrow_mut().extend(self.stack.drain(m..)),
                         _ => return Err("APPENDS target is not a list".into()),
                     }
                 }
@@ -180,15 +179,15 @@ impl<'a> Parser<'a> {
                 }
                 OP_SETITEMS => {
                     let m = self.marks.pop().ok_or("SETITEMS: no mark")?;
-                    let items: Vec<ValueRc> = self.stack.drain(m..).collect();
-                    if items.len() % 2 != 0 {
+                    if (self.stack.len() - m) % 2 != 0 {
                         return Err("SETITEMS: odd pairs".into());
                     }
-                    let d = self.stack.last().ok_or("SETITEMS no dict")?;
+                    let d = self.stack.get(m.wrapping_sub(1)).ok_or("SETITEMS no dict")?.clone();
                     match d.as_ref() {
                         Value::Dict(cell) => {
                             let mut b = cell.borrow_mut();
-                            let mut it = items.into_iter();
+                            let mut it = self.stack.drain(m..);
+                            b.reserve(it.len()/2);
                             while let (Some(k), Some(v)) = (it.next(), it.next()) {
                                 b.push((k, v));
                             }

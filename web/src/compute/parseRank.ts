@@ -145,15 +145,12 @@ function buildLayout(allocs: TopAllocIR[], tMax: number): Float64Array {
       act[li] = 0;
       pos[li] = -1;
       const freed = skSz[p];
-      for (let j = p; j < skLen - 1; j++) {
-        skId[j] = skId[j + 1];
-        skSz[j] = skSz[j + 1];
-      }
       skLen--;
       stot -= freed;
       // Update positions + emit closing strips + shift y down by freed.
       for (let j = p; j < skLen; j++) {
-        const ai = skId[j];
+        const ai = skId[j] = skId[j + 1];
+        skSz[j] = skSz[j + 1];
         pos[ai] = j;
         const oy = y[ai];
         if (tSt[ai] < time) {
@@ -170,7 +167,7 @@ function buildLayout(allocs: TopAllocIR[], tMax: number): Float64Array {
       pushStrip(li, tSt[li], tMax, y[li]);
     }
   }
-  return out.slice(0, outN * 4);
+  return out.subarray(0, outN * 4);
 }
 
 function buildHiddenStrips(
@@ -290,7 +287,7 @@ function packStrips(
   let maxBytesFull = baseline;
   // Per-hueKey instance counter so repeated allocs from the same call
   // site get lightness-shifted shades inside the same color family.
-  const instanceCount = new Map<number, number>();
+
   let writeIdx = 0;
 
   for (let i = 0; i < n; i++) {
@@ -299,9 +296,7 @@ function packStrips(
     // stack_idx when the allocator stack has no .py frame so
     // un-attributed allocs still fan out rather than all turning gray.
     const hueKey = a.top_frame_idx >= 0 ? a.top_frame_idx : 0x100000 + a.stack_idx;
-    const inst = instanceCount.get(hueKey) || 0;
-    instanceCount.set(hueKey, inst + 1);
-    const [r, g, bl] = blockColor(hueKey, a.shade ?? inst);
+    const [r, g, bl] = blockColor(hueKey, a.shade ?? 0);
     allocColors[i * 3] = r;
     allocColors[i * 3 + 1] = g;
     allocColors[i * 3 + 2] = bl;
@@ -377,8 +372,10 @@ function packStrips(
 
   // Event-axis buffer: same geometry as stripBuffer but with t_start /
   // t_end remapped to eventTimes indices. One pass, O(strips × log(events)).
-  const stripBufferEvent = new Float32Array(stripBuffer.length);
-  for (let s = 0; s < totalStrips; s++) {
+  const ordinal = eventTimes.length === timeMax - timeMin + 1 &&
+    eventTimes.every((t, i) => t === i);
+  const stripBufferEvent = ordinal ? stripBuffer : new Float32Array(stripBuffer.length);
+  for (let s = 0; !ordinal && s < totalStrips; s++) {
     const off = s * STRIP_FLOATS;
     stripBufferEvent[off]     = eventIdxAt(eventTimes, stripBuffer[off]);
     stripBufferEvent[off + 1] = eventIdxAt(eventTimes, stripBuffer[off + 1]);
@@ -561,15 +558,17 @@ export function indexRank(json: string) {
   return { json: json.slice(0, first) + json.slice(end), stacks };
 }
 
-export function parseRank(input: string | ReturnType<typeof indexRank>, _rank: number, opts: ParseRankOptions = {}): ParseResult {
-  const indexed = typeof input === "string" ? indexRank(input) : input;
+// At most one decoded input per layout worker, regardless of rank count.
+let last: { input: ReturnType<typeof indexRank>; base: ReturnType<typeof decode> } | undefined;
+
+function decode(indexed: ReturnType<typeof indexRank>) {
   const raw = JSON.parse(indexed.json);
   const summary: RankSummary = raw.summary;
 
   // ---- Pools + raw inputs ----
   const rawFramePool: [string, string, number][] = raw.frame_pool || [];
   const framePool: FrameRecord[] = rawFramePool.map(([name, filename, line]) => ({ name, filename, line }));
-  const stackPool: Uint32Array[] = [];
+
 
   const traceEvents: TraceEvent[] = (raw.trace_events || []).map((e: any) => ({
     action: String(e.action || ""),
@@ -587,39 +586,17 @@ export function parseRank(input: string | ReturnType<typeof indexRank>, _rank: n
   // per-alloc. Drawn as an opaque band at the bottom so the y axis
   // reflects real memory usage instead of "delta from window start".
   const baseline: number = raw.timeline.baseline || 0;
-  const eventSet = new Set<number>();
-  eventSet.add(0);
-  eventSet.add(timeMax - timeMin);
-  for (const e of traceEvents) eventSet.add(e.time_us - timeMin);
-  const eventTimes = Float64Array.from([...eventSet].sort((a, b) => a - b));
+  // WASM emits sorted events. Collapse timestamp ties in one pass.
+  const times = new Float64Array(traceEvents.length + 2);
+  let length = 1;
+  for (const e of traceEvents) {
+    const t = e.time_us - timeMin;
+    if (times[length - 1] !== t) times[length++] = t;
+  }
+  if (times[length - 1] !== timeMax - timeMin) times[length++] = timeMax - timeMin;
+  const eventTimes = times.subarray(0, length);
 
   const allAllocsIR: TopAllocIR[] = raw.top_allocations || [];
-  const outlineOnly = opts.layoutLimit === -1 && !opts.region;
-  const layoutLimit = opts.layoutLimit === -1 ? 20000 : opts.layoutLimit ?? 20000;
-  const region = opts.region;
-  const topAllocsIR: TopAllocIR[] = [];
-  const hiddenAllocsIR: TopAllocIR[] = [];
-  const shades = new Map<number, number>();
-  for (const a of allAllocsIR) {
-    const hue = a.top_frame_idx >= 0 ? a.top_frame_idx : 0x100000 + a.stack_idx;
-    const shade = shades.get(hue) ?? 0;
-    shades.set(hue, shade + 1);
-    // Filter BEFORE top-N so large allocations in unrelated steps do
-    // not consume this region's budget. Preserve the original identity.
-    const intersects = !region || (a.alloc_us <= region[1] &&
-      (a.free_us < 0 || a.free_us > region[0]));
-    if (outlineOnly || !intersects || (layoutLimit > 0 && topAllocsIR.length >= layoutLimit)) {
-      hiddenAllocsIR.push(a);
-      continue;
-    }
-    a.shade = shade;
-    topAllocsIR.push(a);
-    if (a.stack_idx >= 0 && !stackPool[a.stack_idx]) {
-      const row = indexed.stacks[a.stack_idx];
-      if (row) stackPool[a.stack_idx] = Uint32Array.from(JSON.parse(row));
-    }
-  }
-
   // ---- Segments ----
   const segments: SegmentInfo[] = (raw.segments || []).map((s: any) => ({
     address: s.address,
@@ -636,6 +613,43 @@ export function parseRank(input: string | ReturnType<typeof indexRank>, _rank: n
     })),
   }));
   segments.sort((a, b) => b.total_size - a.total_size);
+
+  const shades = new Map<number, number>();
+  for (const a of allAllocsIR) {
+    const hue = a.top_frame_idx >= 0 ? a.top_frame_idx : 0x100000 + a.stack_idx;
+    a.shade = shades.get(hue) ?? 0;
+    shades.set(hue, a.shade + 1);
+  }
+  return { summary, framePool, traceEvents, timeMin, timeMax, timeAxis, baseline,
+    eventTimes, allAllocsIR, segments, timeline: raw.timeline, decoded: [] as Uint32Array[] };
+}
+
+export function parseRank(input: string | ReturnType<typeof indexRank>, _rank: number, opts: ParseRankOptions = {}): ParseResult {
+  const indexed = typeof input === "string" ? indexRank(input) : input;
+  if (last?.input !== indexed) last = { input: indexed, base: decode(indexed) };
+  const {summary, framePool, traceEvents, timeMin, timeMax, timeAxis, baseline,
+    eventTimes, allAllocsIR, segments, timeline, decoded} = last.base;
+  const stackPool: Uint32Array[] = [];
+  const outlineOnly = opts.layoutLimit === -1 && !opts.region;
+  const layoutLimit = opts.layoutLimit === -1 ? 20000 : opts.layoutLimit ?? 20000;
+  const region = opts.region;
+  const topAllocsIR: TopAllocIR[] = [];
+  const hiddenAllocsIR: TopAllocIR[] = [];
+  for (const a of allAllocsIR) {
+    // Filter BEFORE top-N so large allocations in unrelated steps do
+    // not consume this region's budget. Preserve the original identity.
+    const intersects = !region || (a.alloc_us <= region[1] &&
+      (a.free_us < 0 || a.free_us > region[0]));
+    if (outlineOnly || !intersects || (layoutLimit > 0 && topAllocsIR.length >= layoutLimit)) {
+      hiddenAllocsIR.push(a);
+      continue;
+    }
+    topAllocsIR.push(a);
+    if (a.stack_idx >= 0 && !stackPool[a.stack_idx]) {
+      const row = indexed.stacks[a.stack_idx];
+      if (row) stackPool[a.stack_idx] = decoded[a.stack_idx] ??= Uint32Array.from(JSON.parse(row));
+    }
+  }
 
   // ---- Anomaly detection over the currently-rendered cohort ----
   const allocations: Allocation[] = topAllocsIR.map((a) => ({
@@ -684,8 +698,8 @@ export function parseRank(input: string | ReturnType<typeof indexRank>, _rank: n
       time_min: timeMin,
       time_max: timeMax,
       time_axis: timeAxis,
-      peak_bytes: raw.timeline.peak_bytes,
-      allocation_count: raw.timeline.allocation_count,
+      peak_bytes: timeline.peak_bytes,
+      allocation_count: timeline.allocation_count,
       rendered_allocation_count: topAllocsIR.length,
       hidden_allocation_count: hiddenAllocsIR.length,
       hidden_strip_count: hiddenStrips.length,
@@ -697,7 +711,7 @@ export function parseRank(input: string | ReturnType<typeof indexRank>, _rank: n
     stripBufferEvent: packed.stripBufferEvent,
     eventTimes: packed.eventTimes,
     stripCount: packed.stripCount,
-    maxBytesFull: (packed.maxBytesFull || raw.timeline.peak_bytes) * 1.1,
+    maxBytesFull: (packed.maxBytesFull || timeline.peak_bytes) * 1.1,
     segmentRows,
     traceEvents,
     flame,

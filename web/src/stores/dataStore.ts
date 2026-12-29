@@ -22,6 +22,7 @@ import { formatTopFrame } from "../utils";
 
 interface DataState {
   marks: Record<number, TimelineData["annotations"]>;
+  updateMarks: (marks: TimelineData["annotations"]) => void;
   saveMark: (range: [number, number]) => void;
   currentRank: number;
   summary: RankSummary | null;
@@ -112,7 +113,10 @@ let inflight: { key: string; promise: Promise<void> } | null = null;
 
 export const useDataStore = create<DataState>((set, get) => ({
   marks: {},
-  saveMark: ([start, end]) => set(({ marks, currentRank }) => {
+  updateMarks: (items) => set(({marks, summary}) => summary ? {marks: {...marks, [summary.rank]: items}} : {}),
+  saveMark: ([start, end]) => set(({ marks, summary }) => {
+    if (!summary) return {};
+    const currentRank = summary.rank;
     const existing = marks[currentRank] ?? [];
     const entry = { name: `Region ${existing.length + 1}`, start, end };
     return { marks: { ...marks, [currentRank]: [...existing, entry] } };

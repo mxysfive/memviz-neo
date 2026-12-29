@@ -1,5 +1,6 @@
 """Run HyperParallel's TextTrainer with one snapshot per rank on step 1."""
-from contextlib import contextmanager
+import os
+from contextlib import contextmanager, ExitStack
 from functools import wraps
 
 from hyper_parallel.trainer.config.parser import parse_training_args
@@ -13,6 +14,14 @@ def stage(capture, name, context):
         yield
 
 
+def attention_input(module, args, kwargs):
+    # Qwen calls self_attn(hidden_states=...). PyTorch backward hooks
+    # only wrap positional inputs. Its first positional arg is hidden_states.
+    if not args and "hidden_states" in kwargs:
+        kwargs = dict(kwargs)
+        return (kwargs.pop("hidden_states"),), kwargs
+
+
 class ProfileTrainer(TextTrainer):
     def train_step(self, data_iterator):
         if self.base.state.global_step != 0:
@@ -20,25 +29,52 @@ class ProfileTrainer(TextTrainer):
         base = self.base
         forward, backward = base.model_fwd_context, base.model_bwd_context
         update = base.step_optimizers_and_schedulers
-        with MemoryCapture(max_entries=150_000) as capture:
+        micro_step = base.forward_backward_step
+        detailed = os.getenv("MEMVIZ_MODULES") == "1"
+        with ExitStack() as stack:
+            capture = stack.enter_context(MemoryCapture(
+                max_entries=250_000, mode="tracker" if detailed else "auto"))
+            if detailed:
+                stack.enter_context(capture.region("Step 1"))
+                for name, module in base.model.named_modules():
+                    if name.endswith(".self_attn"):
+                        handle = module.register_forward_pre_hook(attention_input, with_kwargs=True)
+                        stack.callback(handle.remove)
+                stack.enter_context(capture.modules(
+                    base.model, include=lambda name, _: name.rsplit(".", 1)[-1]
+                    in ("mlp", "self_attn") or name.split(".")[-2:-1] == ["layers"]))
+
+            batch_number = 0
+
+            @wraps(micro_step)
+            def batch(*args, **kwargs):
+                nonlocal batch_number
+                batch_number += 1
+                # The trainer enters this object once per micro-batch.
+                base.model_bwd_context = stage(capture, "Backward", backward)
+                if detailed:
+                    with capture.region(f"MicroBatch {batch_number}"):
+                        return micro_step(*args, **kwargs)
+                return micro_step(*args, **kwargs)
+
             @wraps(update)
             def optimizer():
                 with capture.region("Optimizer"):
                     return update()
 
             base.model_fwd_context = lambda: stage(capture, "Forward", forward)
-            base.model_bwd_context = stage(capture, "Backward", backward)
+            base.forward_backward_step = batch
             base.step_optimizers_and_schedulers = optimizer
             try:
                 return super().train_step(data_iterator)
             finally:
                 base.model_fwd_context = forward
                 base.model_bwd_context = backward
+                base.forward_backward_step = micro_step
                 base.step_optimizers_and_schedulers = update
 
 
 if __name__ == "__main__":
-    import os
     import torch
 
     trainer = ProfileTrainer(parse_training_args())

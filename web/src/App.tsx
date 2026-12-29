@@ -292,7 +292,7 @@ function Dashboard() {
               </span>
             </div>
             {openedOverview && <div hidden={mainView !== "overview"}>
-              <Overview openRank={(rank) => { selectRank(rank); setMainView("timeline"); }} />
+              <Overview openRank={(rank, region) => { void setCurrentRank(rank, {region}); setMainView("timeline"); }} />
             </div>}
             {mainView === "overview" ? null : mainView === "timeline" ? (
               <div className="tl-frame">

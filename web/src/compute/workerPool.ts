@@ -8,14 +8,14 @@
  *   that keeps main-thread long tasks near-zero during a 128-rank
  *   load: no structured-clone-a-full-RankData-per-flush.
  *
- * Rank switch: main thread calls requestFull(rank); the pool routes
- * to the worker that produced that rank and posts back a full
- * structured clone (not a transfer — repeatable). ~20-50ms per switch.
+ * requestFull expands indexed snapshots once. Per-layout GPU buffers
+ * transfer to the main thread, which keeps a bounded recent region cache.
  */
 
 // @ts-ignore — Vite handles this URL pattern for WASM
 import wasmUrl from "../../../wasm/pkg/memviz_wasm_bg.wasm?url";
 import type { RankData } from "./index";
+import { regionCache } from "./regionCache";
 
 export interface WorkerTask {
   rank: number;
@@ -79,6 +79,10 @@ export function createWorkerPool(
   const rankOwner = new Map<number, Worker>();
   // Outstanding requestFull promises keyed by requestId.
   const pendingFullRequests = new Map<number, PendingRequest>();
+  const deferred = new Map<number, { file: File; worker: Worker }>();
+  const expanding = new Map<number, {resolve: () => void; reject: (e: Error) => void; ready: Promise<void>}>();
+  const recent = regionCache();
+  let last: RankData | undefined;
   let nextRequestId = 1;
 
   let terminated = false;
@@ -225,14 +229,14 @@ export function createWorkerPool(
           startedAt.set(task.rank, performance.now());
           scheduleProgress(snap(completed, "parsing"));
           if (task.file) {
-            worker.postMessage({ type: "parse", rank: task.rank, file: task.file });
+            worker.postMessage({ type: "parse", rank: task.rank, summaryOnly: opts?.summaryOnly, file: task.file });
           } else if (task.getBuffer) {
             task.getBuffer().then((buffer) => {
               if (readTotalByTask[taskIdx] <= 0) readTotalByTask[taskIdx] = buffer.byteLength;
               readLoadedByTask[taskIdx] = buffer.byteLength;
               readDoneByTask[taskIdx] = 1;
               scheduleProgress(snap(completed, "parsing"));
-              worker.postMessage({ type: "parse", rank: task.rank, buffer }, [buffer]);
+              worker.postMessage({ type: "parse", rank: task.rank, summaryOnly: opts?.summaryOnly, buffer }, [buffer]);
             }).catch((err) => {
               onError(task.rank, `File read failed: ${err}`);
               parseBusyRank[wIdx] = -1;
@@ -260,7 +264,7 @@ export function createWorkerPool(
           layoutBusyRank[wIdx] = rank;
           rankOwner.set(rank, worker);
           scheduleProgress(snap(completed, "parsing"));
-          worker.postMessage({ type: "layout", rank, ir, summaryOnly: opts?.summaryOnly });
+          worker.postMessage({ type: "layout", rank, ir, summaryOnly: opts?.summaryOnly || deferred.has(rank) });
         }
       }
 
@@ -268,6 +272,19 @@ export function createWorkerPool(
         worker.onmessage = (e: MessageEvent) => timed("parse:msg", () => {
           const { type, rank, ir, error, wasmMs, irBytes, loaded, total: readTotal, done } = e.data;
           const wIdx = parseWorkers.indexOf(worker);
+          if (type === "expanded") {
+            const job = expanding.get(rank);
+            if (!job) return;
+            expanding.delete(rank);
+            if (error) job.reject(new Error(error));
+            else {
+              // Messages to one layout worker are FIFO: install before requestFull.
+              rankOwner.get(rank)!.postMessage({type:"install",rank,ir});
+              deferred.delete(rank);
+              job.resolve();
+            }
+            return;
+          }
           const taskIdx = parseBusyTaskIdx[wIdx];
           if (type === "readProgress") {
             if (taskIdx >= 0) {
@@ -293,6 +310,9 @@ export function createWorkerPool(
               layoutMs: 0,
               totalMs: 0,
             });
+            if (e.data.deferred && !opts?.summaryOnly) {
+              deferred.set(rank, {file: tasks[taskIdx].file!, worker});
+            }
             layoutQueue.push({ rank, ir });
             parseBusyRank[wIdx] = -1;
             parseBusyTaskIdx[wIdx] = -1;
@@ -310,6 +330,12 @@ export function createWorkerPool(
         });
         worker.onerror = (e) => {
           const wIdx = parseWorkers.indexOf(worker);
+          for (const [rank, job] of expanding) {
+            if (deferred.get(rank)?.worker === worker) {
+              job.reject(new Error(e.message));
+              expanding.delete(rank);
+            }
+          }
           onError(-1, `Parse worker crashed: ${e.message}`);
           parseBusyRank[wIdx] = -1;
           parseBusyTaskIdx[wIdx] = -1;
@@ -385,13 +411,40 @@ export function createWorkerPool(
     }
   }
 
-  function requestFull(rank: number, opts?: { layoutLimit?: number; region?: [number, number] }): Promise<RankData> {
+  async function requestFull(rank: number, opts?: { layoutLimit?: number; region?: [number, number] }): Promise<RankData> {
     const worker = rankOwner.get(rank);
     if (!worker) return Promise.reject(new Error(`no worker owns rank ${rank}`));
+    const source = deferred.get(rank);
+    if (source) {
+      if (!expanding.has(rank)) {
+        let resolve!: () => void, reject!: (e: Error) => void;
+        const ready = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
+        expanding.set(rank, {ready, resolve, reject});
+        source.worker.postMessage({ type: "expand", rank, file: source.file });
+      }
+      await expanding.get(rank)!.ready;
+      if (terminated) throw new Error("pool terminated");
+    }
+    const key = JSON.stringify([rank, opts?.layoutLimit, opts?.region]);
+    const hit = recent.get(key);
+    if (hit) return Promise.resolve(hit);
+    // Rank-wide tables never change with a new selection. Keep references
+    // for this request even when other ranks finish out of order.
+    const prev = last?.summary.rank === rank ? last : undefined;
     const requestId = nextRequestId++;
     return new Promise<RankData>((resolve, reject) => {
-      pendingFullRequests.set(requestId, { resolve, reject });
-      worker.postMessage({ type: "requestFull", rank, requestId, ...opts });
+      pendingFullRequests.set(requestId, { reject, resolve(data) {
+        if (prev) {
+          data.traceEvents = prev.traceEvents;
+          data.segments = prev.segments;
+          data.framePool = prev.framePool;
+          data.eventTimes = prev.eventTimes;
+        }
+        last = data;
+        recent.put(key, data);
+        resolve(data);
+      }});
+      worker.postMessage({ type: "requestFull", rank, requestId, reuse: !!prev, ...opts });
     });
   }
 
@@ -399,6 +452,11 @@ export function createWorkerPool(
     terminated = true;
     for (const p of pendingFullRequests.values()) p.reject(new Error("pool terminated"));
     pendingFullRequests.clear();
+    for (const job of expanding.values()) job.reject(new Error("pool terminated"));
+    expanding.clear();
+    deferred.clear();
+    recent.clear();
+    last = undefined;
     rankOwner.clear();
     for (const w of parseWorkers) w.terminate();
     for (const w of layoutWorkers) w.terminate();

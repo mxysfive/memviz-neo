@@ -16,7 +16,8 @@
  * Worker → Main: { type: "error", rank, error }
  */
 
-import { initSync, parse_intern } from "../../../wasm/pkg/memviz_wasm.js";
+import { preview } from "./preview";
+import { initSync, parse_intern, parse_summary } from "../../../wasm/pkg/memviz_wasm.js";
 
 let wasmModule: WebAssembly.Module | null = null;
 let ready = false;
@@ -64,15 +65,32 @@ self.onmessage = async (e: MessageEvent) => {
     return;
   }
 
+  if (type === "expand") {
+    const {rank, file} = e.data;
+    try {
+      const ir = parse_intern(new Uint8Array(await file.arrayBuffer()), rank, 0);
+      self.postMessage({type:"expanded", rank, ir});
+    } catch (error) {
+      self.postMessage({type:"expanded", rank, error:String(error)});
+    }
+    return;
+  }
   if (type === "parse") {
     const { rank, file } = e.data;
     let { buffer } = e.data;
     try {
       if (!ready || !wasmModule) throw new Error("WASM not initialized");
+      const start = performance.now();
+      const summary = file && await preview(file, rank);
+      if (summary) {
+        const ir = JSON.stringify({summary});
+        self.postMessage({ type: "ir", rank, deferred: true, ir, wasmMs: performance.now()-start, irBytes: ir.length });
+        return;
+      }
       if (!buffer && file) buffer = await readFileWithProgress(file, rank);
       if (!buffer) throw new Error("No snapshot buffer");
       const t0 = performance.now();
-      const ir = parse_intern(new Uint8Array(buffer), rank, 0);
+      const ir = e.data.summaryOnly ? parse_summary(new Uint8Array(buffer), rank) : parse_intern(new Uint8Array(buffer), rank, 0);
       const wasmMs = performance.now() - t0;
       (self as any).postMessage({ type: "ir", rank, ir, wasmMs, irBytes: ir.length });
       initSync({ module: wasmModule });

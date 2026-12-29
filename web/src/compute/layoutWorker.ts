@@ -1,14 +1,8 @@
 /**
  * Layout worker (pool, N workers). Accepts IR JSON from the parse
  * worker and produces the summary for the main thread during load.
- * The IR string itself is what the worker holds on to, not the fully
- * decoded RankData — at ~20k+ displayed allocations each RankData costs ~50 MB
- * JS heap and 128 ranks of that pushes the worker above 6 GB.
- *
- * When main requests a full rank, we re-run parseRank from the cached
- * IR (~200-500ms at 20k) and structured-clone the result back. Users
- * switch ranks a few times, not constantly, so paying layout cost per
- * switch is the right trade.
+ * Keep the JSON for ranks opened in detail and one decoded input per
+ * worker. Preview-only ranks need no cached IR until first expansion.
  *
  * Main → Worker: { type: "layout", rank, ir }
  * Worker → Main: { type: "summary", rank, summary, layoutMs, irBytes }
@@ -60,6 +54,11 @@ function extractTopLevelObject(json: string, key: string): string {
 self.onmessage = (e: MessageEvent) => {
   const { type } = e.data;
 
+  if (type === "install") {
+    irStore.set(e.data.rank, indexRank(e.data.ir));
+    return;
+  }
+
   if (type === "layout") {
     const { rank, ir } = e.data as { rank: number; ir: string };
     try {
@@ -91,7 +90,11 @@ self.onmessage = (e: MessageEvent) => {
     }
     try {
       const { data } = parseRank(ir, rank, { layoutLimit, region });
-      (self as any).postMessage({ type: "full", rank, requestId, data });
+      const message = e.data.reuse ? { ...data, traceEvents: undefined, segments: undefined,
+        framePool: undefined, eventTimes: undefined } : data;
+      // Only transfer per-request buffers. The worker retains the input tables.
+      const transfer = [...new Set([data.stripBuffer.buffer, data.stripBufferEvent.buffer])];
+      (self as any).postMessage({ type: "full", rank, requestId, data: message }, transfer);
     } catch (err: any) {
       (self as any).postMessage({ type: "error", rank, requestId, error: String(err) });
     }

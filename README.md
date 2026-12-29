@@ -82,12 +82,16 @@ Firefox/Safari fall back to multi-select file picker.
 
 Static viewing and comparison run locally. **Region** draws an aggregate until
 you load a time or event range. It expands up to 20,000 intersecting allocations.
-Choose **all** to expand all matches. Pickle decoding and event pairing still
-process the full input. Only the selected detail stacks are decoded from the
+Choose **all** to expand all matches. New captures include a JSON overview
+inside the native pickle. Opening a rank reads its full event history. Legacy
+files still use the full decoder for the overview. Only the selected detail stacks are decoded from the
 worker's JSON cache for layout and sent to the main thread.
 
 For named ranges, install the Python package in your existing PyTorch environment
-with `python -m pip install ./python`. For the optional AI service, build the web
+with `python -m pip install ./python`. For dense instrumentation use
+`MemoryCapture(mode="tracker")` and `capture.modules(model, include=...)`.
+The first run compiles a small C++17 observer against the installed allocator.
+For the optional AI service, build the web
 app and run `python -m memviz_neo.serve` from the repository root. Open the
 printed session URL. Review the question, stage names, metrics and optional
 function names before sending. Only explicit requests contact the configured

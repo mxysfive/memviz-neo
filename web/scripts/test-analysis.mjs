@@ -39,6 +39,37 @@ try {
     return data.stripBuffer.slice(off+4, off+7);
   };
   assert.deepEqual(color(region), color(full));
+  const { stageLanes, firstVisible, indexUsage } = await server.ssrLoadModule("/src/compute/regions.ts");
+  const { regionCache } = await server.ssrLoadModule("/src/compute/regionCache.ts");
+  const { preview } = await server.ssrLoadModule("/src/compute/preview.ts");
+  const lanes = stageLanes([{start:11,end:18}, {start:0,end:20}, {start:0,end:10}, {start:2,end:5}]);
+  assert.deepEqual(lanes.map(row=>row.length), [1,2,1]);
+  assert.equal(firstVisible(lanes[1],10),0);
+  assert.equal(firstVisible(lanes[1],11),1);
+  assert.equal(firstVisible(lanes[1],19),2);
+  const usage = indexUsage([
+    {time_us:1, action:"free_completed", size:64},
+    {time_us:2, action:"alloc", size:256},
+    {time_us:2, action:"free_requested", size:256},
+    {time_us:3, action:"free_completed", size:256},
+    {time_us:5, action:"alloc", size:32},
+  ], 160);
+  assert.deepEqual(usage(2,3),{peak:384,volume:256,released:256,net:0,live:128});
+  assert.deepEqual(usage(3,4),{peak:384,volume:0,released:256,net:-256,live:128});
+  assert.deepEqual(usage(4,4),{peak:128,volume:0,released:0,net:0,live:128});
+  assert.equal(usage(1,5).net,-32);
+  assert.equal(usage(2,2).peak,384);
+  assert.equal(await preview(new Blob(["bad data"]),0),null);
+  full.summary.block_count = 0;
+  const cache = regionCache();
+  cache.put("full",full);
+  assert.equal(cache.get("full"),full);
+  assert.equal(cache.get("other"),undefined);
+  cache.clear();
+  assert.equal(cache.get("full"),undefined);
+  const small = regionCache(1);
+  small.put("full",full);
+  assert.equal(small.get("full"),undefined);
   console.log("Rank comparison, regional stacks, lifetimes, address reuse and colors passed");
 } finally {
   await server.close();

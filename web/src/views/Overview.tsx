@@ -111,7 +111,56 @@ function Assistant({ a, b }: { a: SnapshotSet; b: SnapshotSet }) {
   </section>;
 }
 
-export default function Overview({ openRank }: { openRank: (rank: number) => void }) {
+type OpenRank = (rank: number, region?: [number, number]) => void;
+
+function StageComparison({a, b, openRank}: {a: SnapshotSet; b: SnapshotSet; openRank: OpenRank}) {
+  const [choice, choose] = useState("");
+  const [occurrence, select] = useState(0);
+  const rows = compare(a, b);
+  const names = new Set<string>();
+  for (const row of [...Object.values(a), ...Object.values(b)]) {
+    for (const r of row.ranges ?? []) names.add(r.name);
+  }
+  if (!names.size || rows.length < 2) return null;
+  const name = names.has(choice) ? choice : [...names][0];
+  const matches = (row?: RankSummary) => row?.ranges?.filter((r) => r.name === name) ?? [];
+  const aligned = rows.map(({rank,left,right}) => ({rank, A:matches(left), B:matches(right)}));
+  const times = Math.max(...aligned.map(({A,B}) => Math.max(A.length,B.length)));
+  const index = Math.min(occurrence, times-1);
+  const available = aligned.filter((r) => r.A[index]);
+  const values = available.map((r) => r.A[index].volume);
+  const lo = Math.min(...values), hi = Math.max(...values);
+  const comparing = !!Object.keys(b).length;
+  return <section className="stage-compare">
+    <h3>Stage across ranks</h3>
+    <div className="ov-top">
+      <select aria-label="Compare stage" value={name} onChange={(e) => {choose(e.target.value); select(0);}}>
+        {[...names].map((n) => <option value={n} key={n}>{n}</option>)}
+      </select>
+      {times > 1 && <select aria-label="Occurrence" value={index} onChange={(e) => select(Number(e.target.value))}>
+        {Array.from({length:times},(_,i) => <option key={i} value={i}>Occurrence {i+1}</option>)}
+      </select>}
+      {available.length > 0 && <span>A · allocation spread {binary(hi-lo)}</span>}
+    </div>
+    <p>Match by stage name and occurrence. Click a rank to inspect its interval in A.</p>
+    <div className="ov-table"><table>
+      <thead><tr><th>Rank</th><th>A · allocated volume</th>
+        {comparing && <><th>B · allocated volume</th><th>Δ</th></>}</tr></thead>
+      <tbody>{aligned.map(({rank,A,B}) => {
+        const x=A[index], y=B[index];
+        return <tr key={rank}><td><button disabled={!x} onClick={() => openRank(rank,[x.start,x.end])}>R{rank}</button></td>
+          <td>{x ? precise(x.volume) : "—"}
+            {x && hi > lo && <small>{x.volume === hi ? "Max" : x.volume === lo ? "Min" : ""}</small>}
+          </td>
+          {comparing && <><td>{y ? precise(y.volume) : "—"}</td>
+            <td>{delta(x && y ? y.volume-x.volume : null)}</td></>}
+        </tr>;
+      })}</tbody>
+    </table></div>
+  </section>;
+}
+
+export default function Overview({ openRank }: { openRank: OpenRank }) {
   const a = useRankSummaries((s) => s.summaries);
   const expected = useFileStore((s) => s.totalCount);
   const currentRank = useDataStore((s) => s.currentRank);
@@ -232,6 +281,7 @@ export default function Overview({ openRank }: { openRank: (rank: number) => voi
             </tr>)}</tbody>
         </table>
       </div>
+      <StageComparison a={a} b={b} openRank={openRank} />
       {stages.length > 0 && <>
         <h3>R{currentRank} · Allocation volume by stage</h3>
         <p>Sum of allocation sizes, including repeated allocations. Matching names are grouped.</p>

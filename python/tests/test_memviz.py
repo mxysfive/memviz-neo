@@ -25,11 +25,11 @@ class CaptureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, modules):
             path = Path(tmp) / "rank1.pickle"
             with self.assertRaisesRegex(RuntimeError, "end step"):
-                with MemoryCapture(path, backend=backend, max_entries=limit) as cap:
+                with MemoryCapture(path, backend=backend, max_entries=limit, mode="snapshot") as cap:
                     for name in ["forward", "backward"]:
                         with cap.region(name):
                             for _ in range(2):
-                                ev = {"action": "alloc", "addr": 1}
+                                ev = {"action": "alloc", "addr": len(events), "size": 1024}
                                 if backend == "cuda":
                                     ev["time_us"] = 10 + len(events)
                                 events.append(ev)
@@ -48,6 +48,58 @@ class CaptureTests(unittest.TestCase):
     def test_wrapped(self):
         with self.assertWarns(UserWarning):
             self.assertNotIn("memviz_ranges", self.capture("npu", 4))
+
+    def test_tracker(self):
+        events = []
+        memory = Mock()
+        memory._snapshot.side_effect = lambda: {"device_traces": [list(events)]}
+        lib = Mock()
+        lib.start_cursor.return_value = 0
+        lib.read_cursor.side_effect = lambda: sum(e["action"] != "snapshot" for e in events)
+        device = SimpleNamespace(memory=memory, current_device=lambda: 0)
+        modules = {"torch": SimpleNamespace(cuda=device),
+                   "torch.profiler": SimpleNamespace(record_function=lambda name: nullcontext())}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, modules), \
+                patch("memviz_neo.cursor.load", return_value=lib):
+            path = Path(tmp) / "rank0.pickle"
+            with MemoryCapture(path, backend="cuda", mode="tracker") as cap:
+                with self.assertRaises(RuntimeError):
+                    with MemoryCapture(path, backend="cuda"):
+                        pass
+                with cap.region("outer"):
+                    events.append({"action":"alloc", "addr":1, "size":128})
+                    events.append({"action":"snapshot", "addr":0})
+                    with cap.region("inner"):
+                        events.append({"action":"alloc", "addr":2, "size":256})
+                    with cap.region("empty"):
+                        pass
+            memory._snapshot.assert_called_once()
+            lib.stop_cursor.assert_called_once()
+            data = pickle.loads(path.read_bytes())
+            self.assertEqual(data["memviz_ranges"], [
+                {"name":"outer", "start":0, "end":2},
+                {"name":"inner", "start":2, "end":2}])
+            summary = json.loads(data["memviz_summary_v1"])
+            self.assertEqual(int(summary["bytes"]), path.stat().st_size)
+            self.assertEqual([r["volume"] for r in summary["ranges"]], [384, 256])
+            lib.read_cursor.side_effect = lambda: 0
+            with self.assertWarnsRegex(UserWarning, "cursor mismatch"):
+                with MemoryCapture(path, backend="cuda", mode="tracker"):
+                    pass
+            self.assertNotIn("memviz_ranges", pickle.loads(path.read_bytes()))
+
+    def test_summary_orphans_and_reuse(self):
+        from memviz_neo.summary import summarize
+        snapshot = {
+            "segments": [{"total_size":1024, "active_size":32, "allocated_size":32,
+                          "segment_type":"small", "blocks":[{"state":"active_allocated", "size":32}]}],
+            "device_traces": [[{"action":action, "addr":0, "size":size, "time_us":t}
+                               for t, action, size in [(1,"free_completed",64),(2,"alloc",96),
+                                                       (3,"free_completed",96),(3,"alloc",32)]]],
+            "memviz_ranges":[{"name":"a", "start":2, "end":3}]}
+        summary = summarize(snapshot)
+        self.assertEqual((summary["baseline"],summary["peak_bytes"]), (0,96))
+        self.assertEqual(summary["ranges"][0]["volume"], 128)
 
 
 class AnalysisTests(unittest.TestCase):

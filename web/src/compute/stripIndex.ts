@@ -18,6 +18,8 @@ export interface StripIndex {
  * per-bucket alloc-id lists for hit-test. Rebuilt only when allocs,
  * stripBuffer, or totalXRange change.
  */
+const byBuffer = new WeakMap<Float32Array, StripIndex>();
+
 export function buildStripIndex(
   allocs: TimelineAlloc[],
   stripBuffer: Float32Array,
@@ -27,7 +29,9 @@ export function buildStripIndex(
   if (totalXRange <= 0) return null;
   const bw = totalXRange / B;
   const bMax = new Float32Array(B);
-  const sets: Set<number>[] = Array.from({ length: B }, () => new Set());
+  const existing = byBuffer.get(stripBuffer);
+  if (existing && existing.B === B && existing.bw === bw) return existing;
+  const ids: number[][] = Array.from({ length: B }, () => []);
 
   for (let bi = 0; bi < allocs.length; bi++) {
     const alloc = allocs[bi];
@@ -43,16 +47,14 @@ export function buildStripIndex(
       const bEnd = Math.min(B - 1, Math.floor((te - 1) / bw));
       for (let b = bStart; b <= bEnd; b++) {
         if (top > bMax[b]) bMax[b] = top;
-        sets[b].add(bi);
+        const bucket = ids[b];
+        if (bucket[bucket.length - 1] !== bi) bucket.push(bi);
       }
     }
   }
 
-  const packed = sets.map((s) => {
-    const a = new Int32Array(s.size);
-    let i = 0;
-    for (const v of s) a[i++] = v;
-    return a;
-  });
-  return { bMax, packed, bw, B };
+  const packed = ids.map((row) => new Int32Array(row));
+  const result = { bMax, packed, bw, B };
+  byBuffer.set(stripBuffer, result);
+  return result;
 }

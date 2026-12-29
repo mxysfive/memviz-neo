@@ -1,3 +1,5 @@
+import { stageLanes, firstVisible, indexUsage } from "../compute/regions";
+import { RegionMarks } from "./RegionMarks";
 import { blockLabel } from "./canvasLabel";
 import { useRef, useEffect, useCallback, useMemo, useState } from "react";
 import type {
@@ -48,7 +50,7 @@ import {
   FONT_DISPLAY_SM,
 } from "./theme";
 
-const MARGIN = { top: 68, right: 24, bottom: 44, left: 88 };
+const ROW = 21;
 const DOUBLE_CLICK_RESET_MS = 220;
 const DOUBLE_CLICK_RESET_PX = 4;
 
@@ -221,6 +223,19 @@ export default function PhaseTimeline({
   const rulerDragRef = useRef<{ type: RulerType; startPx: { x: number; y: number }; endPx: { x: number; y: number } } | null>(null);
   const keysDownRef = useRef<Set<string>>(new Set());
 
+  const marks = useDataStore((s) => s.marks[s.summary?.rank ?? -1]);
+  const regions = useMemo(() => [...data.annotations, ...(marks ?? [])], [data.annotations, marks]);
+  const lanes = useMemo(() => stageLanes(regions), [regions]);
+  const [laneOffset, setLaneOffset] = useState(0);
+  const count = Math.min(lanes.length, Math.max(1, Math.floor((height - 190) / ROW)));
+  const firstLane = Math.min(laneOffset, lanes.length - count);
+  const [selection, select] = useState<[number, number] | null>(null);
+  const events = useDataStore((s) => s.traceEvents);
+  const active = useDataStore((s) => s.summary?.active_bytes ?? 0);
+  const query = useMemo(() => indexUsage(events, active), [events, active]);
+  const range = selection ?? data.region;
+  const stats = range && query(...range);
+  const MARGIN = { top: 50 + count * ROW + (stats ? 24 : 0), right: 24, bottom: 44, left: 88 };
   const plotW = width - MARGIN.left - MARGIN.right;
   const plotH = height - MARGIN.top - MARGIN.bottom;
 
@@ -245,10 +260,7 @@ export default function PhaseTimeline({
   const stackPool = useDataStore((s) => s.stackPool);
   const load = useDataStore((s) => s.setCurrentRank);
   const busy = useDataStore((s) => s.switching);
-  const [selection, select] = useState<[number, number] | null>(null);
-  const marks = useDataStore((s) => s.marks[s.summary?.rank ?? -1]);
   const saveMark = useDataStore((s) => s.saveMark);
-  const regions = useMemo(() => [...data.annotations, ...(marks ?? [])], [data.annotations, marks]);
   const loadRegion = useCallback((region: [number, number] | null) => {
     if (busy) return;
     select(null);
@@ -438,7 +450,7 @@ export default function PhaseTimeline({
 
   useEffect(() => {
     invalidate();
-  }, [stackMatchSet]);
+  }, [stackMatchSet, lanes, firstLane]);
 
   const maybeResetFromShortDoubleClick = useCallback((mx: number, my: number): boolean => {
     const now = performance.now();
@@ -1029,24 +1041,32 @@ export default function PhaseTimeline({
     // Stages use allocator coordinates, so they track both display axes.
     ctx.save();
     ctx.font = FONT_MONO;
-    let lastEnd = MARGIN.left;
-    for (const r of data.annotations) {
-      const left = Math.max(lastEnd, timeToX(usToView(r.start)));
-      const right = Math.min(MARGIN.left + plotW, timeToX(usToView(r.end)));
-      if (right <= left) continue;
-      ctx.fillStyle = "rgba(217,249,157,.12)";
-      ctx.fillRect(left, 35, right - left, 19);
-      ctx.fillStyle = COLOR_ACCENT;
-      blockLabel(ctx, r.name, left, 35, right - left, 19);
-      lastEnd = right + 2;
+    const sourceStart = xAxisMode === "event" && eventTimesArr
+      ? data.time_min + eventTimesArr[Math.max(0, Math.floor(tMin))] : tMin;
+    for (let lane = 0; lane < count; lane++) {
+      const row = lanes[firstLane + lane];
+      const y = 35 + lane * ROW;
+      ctx.fillStyle = COLOR_AXIS_DIM;
+      blockLabel(ctx, "L" + (firstLane+lane+1), 34, y, 52, ROW-2);
+      for (let j = firstVisible(row, sourceStart); j < row.length; j++) {
+        const r = row[j];
+        const left = Math.max(MARGIN.left, timeToX(usToView(r.start)));
+        if (left > MARGIN.left + plotW) break;
+        const right = Math.min(MARGIN.left + plotW, timeToX(usToView(r.end)));
+        const span = Math.max(1, right - left - 1);
+        ctx.fillStyle = lane % 2 ? "rgba(154,200,255,.15)" : "rgba(217,249,157,.14)";
+        ctx.fillRect(left, y, span, ROW-2);
+        ctx.fillStyle = lane % 2 ? "#b3d6fe" : COLOR_ACCENT;
+        const label = r.name.replace(/^(Forward|Backward) · (?:model\.)?layers\.(\d+)(.*)$/, "$1 · L$2$3");
+        blockLabel(ctx, label, left, y, span, ROW-2);
+      }
     }
-    const range = selection ?? data.region;
     if (range) {
       const left = Math.max(MARGIN.left, timeToX(usToView(range[0])));
       const right = Math.min(MARGIN.left + plotW, timeToX(usToView(range[1])));
       if (right > left) {
         ctx.fillStyle = COLOR_ACCENT;
-        ctx.fillRect(left, 56, right - left, 2);
+        ctx.fillRect(left, 34 + count * ROW, right - left, 2);
         if (selection) {
           ctx.fillStyle = "rgba(217,249,157,.10)";
           ctx.fillRect(left, MARGIN.top, right - left, plotH);
@@ -1068,7 +1088,7 @@ export default function PhaseTimeline({
   // hoverAlloc / hoverAnomaly are NOT in deps: they live in refs and
   // the rAF loop picks up changes via invalidate(). Adding them would
   // undo the whole point of the refactor.
-  }, [data, allocs, stripBuffer, anomalies, width, height, timeToX, xToTime, usToView, bytesToY, yToBytes, plotW, plotH, selectedAlloc, stripIndex, framePool, maxBytesFull, materializeRuler, closeRectForRuler, stackMatchSet, timeOrigin, displayXAxisMode, selection]);
+  }, [data, allocs, stripBuffer, anomalies, width, height, timeToX, xToTime, usToView, bytesToY, yToBytes, plotW, plotH, selectedAlloc, stripIndex, framePool, maxBytesFull, materializeRuler, closeRectForRuler, stackMatchSet, timeOrigin, displayXAxisMode, selection, lanes, firstLane, count, xAxisMode, eventTimesArr]);
 
 
   const hitTest = useCallback(
@@ -1327,7 +1347,7 @@ export default function PhaseTimeline({
         if (data.region) loadRegion(null);
       } else if (key === "f") {
         e.preventDefault();
-        canvasRef.current?.parentElement?.querySelector("input")?.focus();
+        canvasRef.current?.parentElement?.querySelector<HTMLInputElement>("input[type=search]")?.focus();
       }
       return;
     }
@@ -1386,10 +1406,13 @@ export default function PhaseTimeline({
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
 
-      if (my >= 35 && my <= 54 && mx >= MARGIN.left && mx <= MARGIN.left + plotW) {
+      if (my >= 35 && my < 35 + count * ROW && mx >= MARGIN.left && mx <= MARGIN.left + plotW) {
         const t = xToTime(mx);
-        const hit = data.annotations.find((r) => usToView(r.start) <= t && t <= usToView(r.end));
-        if (hit) loadRegion([hit.start, hit.end]);
+        const row = lanes[firstLane + Math.floor((my - 35) / ROW)];
+        const source = xAxisMode === "event" && eventTimesArr
+          ? data.time_min + eventTimesArr[Math.max(0, Math.floor(t))] : t;
+        const hit = row[firstVisible(row, source)];
+        if (hit && usToView(hit.start) <= t) loadRegion([hit.start, hit.end]);
         return;
       }
       const rulerHit = hitTestRuler(mx, my);
@@ -1433,7 +1456,7 @@ export default function PhaseTimeline({
         moved: false,
       };
     },
-    [plotW, plotH, viewRangeRef, hitTestRuler, deleteRuler, data.annotations, xToTime, usToView, loadRegion],
+    [plotW, plotH, viewRangeRef, hitTestRuler, deleteRuler, lanes, firstLane, count, eventTimesArr, xAxisMode, data.time_min, xToTime, usToView, loadRegion],
   );
 
   const handleMouseUp = useCallback(
@@ -1565,7 +1588,18 @@ export default function PhaseTimeline({
   return (
     <div>
       <div style={{ position: "relative", cursor: cursorStyle }}>
+        {stats && <div className="region-stats" style={{top: 36 + count * ROW}}>
+          <strong>{regions.find((r) => r.start === range?.[0] && r.end === range?.[1])?.name ?? "Selection"}</strong>
+          {([["Peak",stats.peak], ["Allocated",stats.volume], ["Freed",stats.released],
+             ["Net",stats.net], ["Live at end",stats.live]] as const).map(([k,v]) =>
+            <span key={k} title={v.toLocaleString()+" bytes"}>{k} <b>{v<0?"−":""}{formatBytes(Math.abs(v))}</b></span>)}
+        </div>}
         <div className="region-tools">
+          {lanes.length > count && <>
+            <button disabled={!firstLane} onClick={() => setLaneOffset(firstLane-1)}>↑</button>
+            <button disabled={firstLane+count === lanes.length} onClick={() => setLaneOffset(firstLane+1)}>↓</button>
+          </>}
+          <RegionMarks data={data} selection={selection}/>
           {selection && <>
             <span>{selection.join(" – ")}</span>
             <button onClick={zoomSelection}>Zoom</button>

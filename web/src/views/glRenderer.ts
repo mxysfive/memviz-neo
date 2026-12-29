@@ -1,7 +1,7 @@
 /**
  * WebGL instanced renderer for timeline strips.
  * Each strip is a quad instance: (t_start, t_end, y_offset, height, r, g, b).
- * Viewport changes only update a uniform matrix — zero GPU data transfer.
+ * Dense views submit only strips that can cover a pixel center.
  */
 
 const VERT = `
@@ -43,6 +43,7 @@ export interface GLState {
   program: WebGLProgram;
   instanceVBO: WebGLBuffer;
   instanceCount: number;
+  dense?: { source: Float32Array; scratch: Float32Array };
   uXTf: WebGLUniformLocation;
   uYTf: WebGLUniformLocation;
 }
@@ -118,7 +119,14 @@ export function uploadStrips(
 ) {
   const { gl, instanceVBO } = state;
   gl.bindBuffer(gl.ARRAY_BUFFER, instanceVBO);
-  gl.bufferData(gl.ARRAY_BUFFER, stripBuffer, gl.STATIC_DRAW);
+  // Avoid hundreds of thousands of sub-pixel draw instances in a
+  // zoomed-out trace, especially on software WebGL renderers.
+  if (stripCount > 25000) {
+    state.dense = { source: stripBuffer, scratch: new Float32Array(Math.min(stripBuffer.length, 7*8192)) };
+  } else {
+    state.dense = undefined;
+    gl.bufferData(gl.ARRAY_BUFFER, stripBuffer, gl.STATIC_DRAW);
+  }
   state.instanceCount = stripCount;
 }
 
@@ -137,7 +145,7 @@ export function drawStrips(
   timeOrigin: number,
 ) {
   const { gl, program, uXTf, uYTf, instanceCount } = state;
-  if (instanceCount === 0) return;
+
 
   const dpr = window.devicePixelRatio || 1;
   const w = canvasW * dpr, h = canvasH * dpr;
@@ -176,8 +184,37 @@ export function drawStrips(
   gl.uniform2f(uXTf, xScale, xOffset);
   gl.uniform2f(uYTf, yScale, yOffset);
 
+  let visible = instanceCount;
+  if (state.dense) {
+    const { source } = state.dense;
+    let out = state.dense.scratch;
+    let pos = 0;
+    // Test against device pixels, leaving a guard for float / subpixel
+    // rounding. Preserve source order, colors and all hit-test geometry.
+    const sx = plotW * dpr / (tMaxN - tMinN), sy = plotH * dpr / ySpan;
+    const x0 = plotLeft * dpr, y0 = (canvasH - plotTop - plotH) * dpr;
+    const epsX = 0.01 + (Math.abs(tMinN*sx) + w) * 0.000001;
+    const epsY = 0.01 + (Math.abs(yMin*sy) + h) * 0.000001;
+    for (let i=0; i<source.length; i+=7) {
+      const a = source[i], b = source[i+1], y = source[i+2], size = source[i+3];
+      if (a >= tMaxN || b <= tMinN || y >= yMax || y + size <= yMin) continue;
+      const x = x0 + (a-tMinN)*sx;
+      if (Math.ceil(x - 0.5 - epsX) > x + (b-a)*sx - 0.5 + epsX) continue;
+      const bottom = y0 + (y-yMin)*sy;
+      if (Math.ceil(bottom - 0.5 - epsY) > bottom + size*sy - 0.5 + epsY) continue;
+      if (pos === out.length) {
+        const next = new Float32Array(Math.min(out.length * 2, source.length));
+        next.set(out);
+        state.dense.scratch = out = next;
+      }
+      for (let k=0; k<7; k++) out[pos++] = source[i+k];
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, state.instanceVBO);
+    gl.bufferData(gl.ARRAY_BUFFER, out.subarray(0,pos), gl.DYNAMIC_DRAW);
+    visible = pos/7;
+  }
   const ext = (gl as any)._ext as ANGLE_instanced_arrays;
-  ext.drawElementsInstancedANGLE(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, instanceCount);
+  ext.drawElementsInstancedANGLE(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, visible);
 
   gl.disable(gl.SCISSOR_TEST);
 }

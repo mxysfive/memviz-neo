@@ -927,3 +927,22 @@ button:focus-visible, select:focus-visible, textarea:focus-visible {
 .tl-detail-trace { font-size: 12px; }
 .tl-stack-frame { overflow-wrap: anywhere; padding-block: 2px; }
 .tl-stack-frame:hover { background: var(--bg-elev-2); }
+
+.region-stats {
+  position: absolute; left: 88px; right: 24px; display: flex; gap: 18px;
+  align-items: center; height: 24px; color: var(--fg-muted); font: 11px var(--font-sans);
+  white-space: nowrap; overflow-x: auto; z-index: 2;
+}
+.region-stats strong { color: var(--accent); text-overflow: ellipsis; overflow: hidden; min-width: 80px; }
+.region-stats b { font: 11px var(--font-mono); color: var(--fg); }
+.mark-menu { position: relative; }
+.mark-menu summary { white-space: nowrap; cursor: pointer; }
+.mark-menu > div {
+  position: absolute; top: 24px; right: 0; background: var(--bg-elev-2);
+  padding: 10px; border: 1px solid var(--border-strong); border-radius: 6px;
+  width: min(380px, 45vw); max-height: 180px; overflow: auto;
+}
+.mark-actions { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.mark-actions input:not([hidden]) { flex: 1; min-width: 60px; color: var(--fg); background: var(--bg); padding: 4px; border: 1px solid var(--border); }
+.stage-compare select { max-width: 100%; }
+.stage-compare .ov-table { max-height: 270px; }

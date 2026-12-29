@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::Write;
 use wasm_bindgen::prelude::*;
 
 mod pickle;
@@ -18,6 +19,10 @@ struct Frame { name: String, filename: String, line: i64 }
 /// per-event frame duplication down to one u32 per event, cutting both
 /// JSON output size and the main thread's JS heap by 20-30×.
 struct Pools {
+    // Pickle memo references point to the same dictionary throughout
+    // parse_snapshot. Keys are used only while the root owns those objects.
+    by_object: HashMap<*const RcValue, u32>,
+    tops: Vec<u32>,
     frame_pool: Vec<Frame>,
     frame_index: HashMap<Frame, u32>,
     stack_pool: Vec<Vec<u32>>,
@@ -27,6 +32,8 @@ struct Pools {
 impl Pools {
     fn new() -> Self {
         Self {
+            by_object: HashMap::new(),
+            tops: Vec::new(),
             frame_pool: Vec::new(),
             frame_index: HashMap::new(),
             stack_pool: Vec::new(),
@@ -45,6 +52,7 @@ impl Pools {
         let idx = self.stack_pool.len() as u32;
         self.stack_index.insert(frames.clone(), idx);
         self.stack_pool.push(frames);
+        self.tops.push(find_top_frame(idx, self));
         idx
     }
 }
@@ -106,12 +114,19 @@ fn intern_frames(d: &DictCell, pools: &mut Pools) -> u32 {
     if let Some(frames_v) = pickle::dict_get(d, "frames") {
         pickle::with_list_items(&frames_v, |item| {
             if let Some(fd) = pickle::as_dict(item) {
+                let id = std::rc::Rc::as_ptr(item);
+                if let Some(&index) = pools.by_object.get(&id) {
+                    indices.push(index);
+                    return;
+                }
                 let frame = Frame {
                     name: rd_str(fd, "name"),
                     filename: rd_str(fd, "filename"),
                     line: rd_int(fd, "line"),
                 };
-                indices.push(pools.intern_frame(frame));
+                let index = pools.intern_frame(frame);
+                if pools.by_object.len() < 65536 { pools.by_object.insert(id, index); }
+                indices.push(index);
             }
         });
     }
@@ -273,6 +288,10 @@ fn is_internal(f: &Frame) -> bool {
 ///   else the first non-internal frame,
 ///   else NO_FRAME.
 fn resolve_top_frame_from_stack(stack_idx: u32, pools: &Pools) -> u32 {
+    pools.tops[stack_idx as usize]
+}
+
+fn find_top_frame(stack_idx: u32, pools: &Pools) -> u32 {
     let stack = &pools.stack_pool[stack_idx as usize];
     for &fidx in stack {
         let f = &pools.frame_pool[fidx as usize];
@@ -432,6 +451,15 @@ pub fn parse_pickle_only(data: &[u8]) -> u32 {
 /// unlike WASM linear memory which is grow-only).
 #[wasm_bindgen]
 pub fn parse_intern(data: &[u8], rank: i32, _layout_limit: i32) -> String {
+    decode(data, rank, false)
+}
+
+#[wasm_bindgen]
+pub fn parse_summary(data: &[u8], rank: i32) -> String {
+    decode(data, rank, true)
+}
+
+fn decode(data: &[u8], rank: i32, summary_only: bool) -> String {
     let mut pools = Pools::new();
     let (segments, traces, meta, uses_event_ord) = parse_snapshot(data, &mut pools);
 
@@ -444,17 +472,7 @@ pub fn parse_intern(data: &[u8], rank: i32, _layout_limit: i32) -> String {
     let (allocs, t_min, t_max, peak, baseline) =
         build_allocations(&traces, seg_active, &pools);
 
-    // Sort allocations by size. The UI/layout worker chooses how many
-    // of these to render, so "show more/all events" can be handled
-    // without reparsing the pickle bytes.
-    let mut top_idx: Vec<usize> = (0..allocs.len()).collect();
-    top_idx.sort_by(|&a, &b| {
-        allocs[b].size.cmp(&allocs[a].size)
-            .then_with(|| allocs[a].alloc_us.cmp(&allocs[b].alloc_us))
-            .then_with(|| allocs[a].addr.cmp(&allocs[b].addr))
-    });
-
-    let mut j = String::with_capacity(2 * 1024 * 1024);
+    let mut j = String::with_capacity(if summary_only { 1024 } else { traces.len()*130 + allocs.len()*160 });
     j.push('{');
 
     // Summary
@@ -491,6 +509,22 @@ pub fn parse_intern(data: &[u8], rank: i32, _layout_limit: i32) -> String {
     j.push_str("]},");
     let time_axis = if uses_event_ord { "event_ordinal" } else { "time_us" };
     j.push_str(&format!("\"timeline\":{{\"time_min\":{t_min},\"time_max\":{t_max},\"time_axis\":{},\"peak_bytes\":{peak},\"baseline\":{baseline},\"allocation_count\":{}}},", json_str(time_axis), allocs.len()));
+
+    if summary_only {
+        j.pop(); // trailing comma after timeline
+        j.push('}');
+        return j;
+    }
+
+    // Sort allocations by size. The UI/layout worker chooses how many
+    // of these to render, so "show more/all events" can be handled
+    // without reparsing the pickle bytes.
+    let mut top_idx: Vec<usize> = (0..allocs.len()).collect();
+    top_idx.sort_by(|&a, &b| {
+        allocs[b].size.cmp(&allocs[a].size)
+            .then_with(|| allocs[a].alloc_us.cmp(&allocs[b].alloc_us))
+            .then_with(|| allocs[a].addr.cmp(&allocs[b].addr))
+    });
 
     // Interned frame pool: [[name, filename, line], ...]
     j.push_str("\"frame_pool\":[");
@@ -537,8 +571,8 @@ pub fn parse_intern(data: &[u8], rank: i32, _layout_limit: i32) -> String {
     for (i, (action, _device_addr, size, time_us, raw_addr, stack_idx, stream)) in traces.iter().enumerate() {
         if i > 0 { j.push(','); }
         let top = resolve_top_frame_from_stack(*stack_idx, &pools);
-        j.push_str(&format!("{{\"action\":{},\"addr\":{},\"size\":{},\"stream\":{},\"time_us\":{},\"top_frame_idx\":",
-            json_str(action), raw_addr, size, stream, time_us));
+        write!(j, "{{\"action\":{},\"addr\":{},\"size\":{},\"stream\":{},\"time_us\":{},\"top_frame_idx\":",
+            json_str(action), raw_addr, size, stream, time_us).unwrap();
         emit_frame_idx(&mut j, top);
         j.push_str(",\"stack_idx\":");
         let _ = std::fmt::Write::write_fmt(&mut j, format_args!("{}", stack_idx));
@@ -553,8 +587,8 @@ pub fn parse_intern(data: &[u8], rank: i32, _layout_limit: i32) -> String {
     for (i, &ai) in top_idx.iter().enumerate() {
         let a = &allocs[ai];
         if i > 0 { j.push(','); }
-        j.push_str(&format!("{{\"idx\":{},\"addr\":{},\"size\":{},\"alloc_us\":{},\"free_requested_us\":{},\"free_us\":{},\"top_frame_idx\":",
-            i, a.addr, a.size, a.alloc_us, a.free_requested_us, a.free_us));
+        write!(j, "{{\"idx\":{},\"addr\":{},\"size\":{},\"alloc_us\":{},\"free_requested_us\":{},\"free_us\":{},\"top_frame_idx\":",
+            i, a.addr, a.size, a.alloc_us, a.free_requested_us, a.free_us).unwrap();
         emit_frame_idx(&mut j, a.top_frame_idx);
         j.push_str(",\"stack_idx\":");
         let _ = std::fmt::Write::write_fmt(&mut j, format_args!("{}", a.stack_idx));
